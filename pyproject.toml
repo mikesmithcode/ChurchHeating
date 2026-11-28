@@ -12,4 +12,6 @@ dependencies = [
     "asyncio",
     "python-dotenv",
     "comms-bot @ git+https://github.com/mikesmithcode/comms_bot.git",
+    "google-api-python-client>=2.202.0",
+    "google-auth>=2.63.1",
 ]

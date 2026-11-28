@@ -6,7 +6,13 @@
         {
             "command": "/temp",
             "description": "Request current room temperatures.",
-            "args": []
+            "args": [{
+                "name": "room_name",
+                "type": "string",
+                "required": false,
+                "default": "Lounge",
+                "description": "The name of the room to boost"
+                }]
         },
         {
             "command": "/battery",
@@ -14,9 +20,57 @@
             "args": []
         },
         {
-            "command": "/check",
+            "command": "/boost",
+            "description": "Boost the heating for a specified room, temperature, and duration",
+            "args": [
+                {
+                "name": "room_name",
+                "type": "string",
+                "required": false,
+                "default": "Lounge",
+                "description": "The name of the room to boost"
+                },
+                {
+                "name": "temp",
+                "type": "float",
+                "required": false,
+                "default": 20.0,
+                "description": "Target temperature in degrees Celsius"
+                },
+                {
+                "name": "duration_minutes",
+                "type": "integer",
+                "required": false,
+                "default": 120,
+                "description": "Duration of the boost in minutes"
+                }
+            ]
+            },
+
+        {
+            "command": "/test",
             "description": "Runs a test to check the heating is working",
-            "args": []
+            "args": [{
+                "name": "room_name",
+                "type": "string",
+                "required": false,
+                "default": "Lounge",
+                "description": "The name of the room to boost"
+                },
+                {
+                "name": "temp",
+                "type": "float",
+                "required": false,
+                "default": 20.0,
+                "description": "Target temperature in degrees Celsius"
+                },
+                {
+                "name": "duration_minutes",
+                "type": "integer",
+                "required": false,
+                "default": 60,
+                "description": "Duration of the boost in minutes"
+                }]
         }
     ]
 }

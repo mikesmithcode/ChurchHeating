@@ -1,3 +1,5 @@
+# This file enables interactive testing of telegram bot. Not used by running system.
+
 import asyncio
 from aioconsole import ainput, aprint
 from comms_bot.bot import CommsBot
