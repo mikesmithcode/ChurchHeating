@@ -2,7 +2,7 @@
 
 import asyncio
 from aioconsole import ainput, aprint
-from comms_bot.bot import CommsBot
+from heating.bot import CommsBot
 
 async def terminal_input_loop(bot: CommsBot):
     """Continuously reads input from the terminal asynchronously."""

@@ -1,25 +1,26 @@
 import asyncio
 import os
-from dotenv import load_dotenv
-from comms_bot.bot import CommsBot
-from wiser import WiserController  # Assuming your Wiser code is in wiser.py
-from boilertemp import BoilerTemp
+from heating.bot import CommsBot
+from heating.config import load_config
+from heating.wiser import WiserController  # Assuming your Wiser code is in wiser.py
+from heating.boilertemp import BoilerTemp
 
-load_dotenv()
+load_config()
 
 class AutomationController:
     """Master controller that unifies CommsBot and WiserController on a single event loop."""
     
-    def __init__(self, config_path: str = "bot.json", default_room="Lounge"):
+    def __init__(self, config_path: str = ".config/bot.json"):
         self.bot = CommsBot(config_path=config_path)
         self.heating = WiserController()
         self.thermometer = BoilerTemp()
         self.is_running = False
         self._active_task = None
+        self._boiler_check_task: asyncio.Task | None = None
         #Defaults
         self.default_room = os.getenv("DEFAULT_ROOM_NAME")
-        self.default_temp = os.getenv("DEFAULT_TEMP")
-        self.default_boost_time = os.getenv("DEFAULT_BOOST_TIME")
+        self.default_temp = float(os.getenv("DEFAULT_TEMP" , "17"))
+        self.default_boost_time = int(os.getenv("DEFAULT_BOOST_TIME", "120"))
 
     async def initialize(self):
         """Connects to the Wiser Hub and starts the Telegram bot listener."""
@@ -120,26 +121,24 @@ class AutomationController:
                     await self.heating.boost_room(room_name, temp=temp, duration_minutes=duration)
                     await self.bot.send_msg(f"🔥 Boosted **{room_name}** to {temp}°C for {duration} mins.")
 
-                elif text.startswith("/check"):
-                    boost_temp=20.0
+                elif text.startswith("/test"):
+                    boost_temp = self.default_temp
                     room_name = self.default_room
-                    boost_duration=60
+                    boost_duration = self.default_boost_time
 
                     async def run_checked_boost():
                         try:
                             await self.bot.send_msg(f"🔥 Boosting **{room_name}** to {boost_temp}°C to test boiler response...")
                             await self.heating.boost_room(room_name, temp=boost_temp, duration_minutes=boost_duration)
-                            await self.trigger_boiler_check(room_name=room_name)
+                            self._start_boiler_check(room_name)
+                            if self._boiler_check_task is not None:
+                                await self._boiler_check_task
                         finally:
                             await self.heating.cancel_boost(room_name)
                             await self.bot.send_msg(f"🛑 Test complete. Reverted **{room_name}** back to Auto schedule.")
 
-
                     # Spawn the complete workflow as a background task so it doesn't block the bot
                     asyncio.create_task(run_checked_boost())
-                    # Spawn as a background task so it doesn't block the bot's command loop
-                    asyncio.create_task(self.trigger_boiler_check())
-                    await self.bot.send_msg("🔍 Running routine check on the heating system...")
 
                 elif text.startswith("/start"):
                     await self.bot.send_msg("🤖 Bot is connected and active! Use `/temp <room>`, `/battery`, or `/check`.")
@@ -153,14 +152,15 @@ class AutomationController:
                 print(f"⚠️ Error in message handler loop: {e}")
                 await asyncio.sleep(1)
 
-    async def trigger_boiler_check(self, room_name: str = "Lounge", delay_seconds: int = 180, threshold: float = 5.0, max_attempts: int = 3):
+    async def trigger_boiler_check(self, room_name: str | None = None, delay_seconds: int = 180, threshold: float = 5.0, max_attempts: int = 3):
         """
         Triggers a deferred check that loops up to `max_attempts` times silently on failure. 
         Exits early if confirmed working, or sends the final check failed message after all attempts fail.
         """
+        room_name = room_name or self.default_room
         await self.bot.send_msg(
             f"🔍 **Boiler check initiated** for **{room_name}**.\n"
-            f"⏳ This could take up to {delay_seconds * max_attempts}. "
+            f"⏳ This could take up to {delay_seconds * max_attempts}s."
         )
 
         for attempt in range(1, max_attempts + 1):
@@ -170,11 +170,11 @@ class AutomationController:
             try:
                 room_data = await self.heating.get_room(room_name)
                 room_temp = room_data.get("current_temp")
-                boiler_temp = self.thermometer.read() # Replace with real sensor read
+                boiler_temp = await asyncio.to_thread(self.thermometer.read)
 
                 if room_temp is not None and boiler_temp is not None:
-                    is_working = check_boiler(room_temp, boiler_temp, threshold=threshold)
                     delta = round(boiler_temp - room_temp, 1)
+                    is_working = (boiler_temp - room_temp) > threshold
 
                     if is_working:
                         await self.bot.send_msg(
@@ -195,16 +195,44 @@ class AutomationController:
         )
         return False
 
+    def _start_boiler_check(self, room_name: str | None = None) -> None:
+        """Start a boiler check in the background if one is not already running."""
+        if self._boiler_check_task is None or self._boiler_check_task.done():
+            self._boiler_check_task = asyncio.create_task(
+                self.trigger_boiler_check(room_name=room_name)
+            )
+
+    async def monitor_calling_for_heat(self, poll_interval: int = 300):
+        """Poll Wiser and trigger a boiler check when calling_for_heat toggles False -> True."""
+        was_calling: bool | None = None
+        while self.is_running:
+            try:
+                room_data = await self.heating.get_room(self.default_room)
+                is_calling = bool(room_data.get("calling_for_heat", False))
+
+                if was_calling is False and is_calling:
+                    print(f"🔥 {self.default_room} started calling for heat; triggering boiler check.")
+                    self._start_boiler_check(self.default_room)
+
+                was_calling = is_calling
+            except asyncio.CancelledError:
+                break
+            except Exception as ex:
+                print(f"⚠️ Error monitoring calling_for_heat: {ex}")
+
+            await asyncio.sleep(poll_interval)
+
     async def run(self):
         """Main entrypoint starting all concurrent background workers."""
         await self.initialize()
 
-        # Start the message listener task
+        # Start the message listener and heating monitor tasks
         message_task = asyncio.create_task(self.handle_telegram_messages())
+        monitor_task = asyncio.create_task(self.monitor_calling_for_heat())
 
         try:
             # Keep the event loop running concurrently
-            await asyncio.gather(message_task)
+            await asyncio.gather(message_task, monitor_task)
         except KeyboardInterrupt:
             print("\nShutting down controller gracefully...")
         finally:

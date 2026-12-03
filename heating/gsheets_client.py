@@ -3,11 +3,11 @@ import os
 from datetime import date
 from pathlib import Path
 
-from dotenv import load_dotenv
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
-from date_and_time import parse_date, today_local
+from heating.config import GOOGLE_CREDENTIALS_DEFAULT, load_config
+from heating.date_and_time import parse_date, today_local
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
 
@@ -108,9 +108,9 @@ def download_preheat(
 
 
 if __name__ == "__main__":
-    load_dotenv()
+    load_config()
 
-    creds_file = os.environ.get("GOOGLE_CREDENTIALS_PATH", "service_account.json")
+    creds_file = os.environ.get("GOOGLE_CREDENTIALS_PATH", str(GOOGLE_CREDENTIALS_DEFAULT))
     schedule_id = os.environ["SCHEDULE_SHEET_ID"]
     preheat_id = os.environ["PREHEAT_SHEET_ID"]
     preheat_tab = os.environ.get("PREHEAT_TAB", "Sheet1")

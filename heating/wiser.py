@@ -1,12 +1,12 @@
 import os
 import asyncio
 from datetime import datetime
-from dotenv import load_dotenv
 from aioWiserHeatAPI.wiserhub import WiserAPI
 from aioWiserHeatAPI.helpers.temp import _WiserTemperatureFunctions as tf
 from aioWiserHeatAPI.const import TEMP_OFF
+from heating.config import load_config
 
-load_dotenv()
+load_config()
 
 class WiserController:
     """Streamlined wrapper class for Drayton Wiser Hub focused on rooms, batteries, and schedules."""
