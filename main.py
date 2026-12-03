@@ -139,14 +139,14 @@ class AutomationController:
 
                     async def run_checked_boost():
                         try:
-                            await self.bot.send_msg(f"🔥 Boosting **{room_name}** to {boost_temp}°C to test boiler response...")
+                            await self.bot.send_msg(f"🔥 Boosting **{room_name}** to {boost_temp}°C to test boiler...\n This can take a few minutes.")
                             await self.heating.boost_room(room_name, temp=boost_temp, duration_minutes=boost_duration)
                             self._start_boiler_check(room_name)
                             if self._boiler_check_task is not None:
                                 await self._boiler_check_task
                         finally:
                             await self.heating.cancel_boost(room_name)
-                            await self.bot.send_msg(f"🛑 Test complete. Reverted **{room_name}** back to Auto schedule.")
+                            await self.bot.send_msg(f"Test complete.")
 
                     # Spawn the complete workflow as a background task so it doesn't block the bot
                     asyncio.create_task(run_checked_boost())
@@ -169,10 +169,6 @@ class AutomationController:
         Exits early if confirmed working, or sends the final check failed message after all attempts fail.
         """
         room_name = room_name or self.default_room
-        await self.bot.send_msg(
-            f"🔍 **Boiler check initiated** for **{room_name}**.\n"
-            f"⏳ This could take up to {delay_seconds * max_attempts}s."
-        )
 
         for attempt in range(1, max_attempts + 1):
             # Wait for the warm-up/polling interval
@@ -192,7 +188,6 @@ class AutomationController:
                             f"✅ **Boiler Status: WORKING** (Attempt {attempt}/{max_attempts})\n"
                             f"• Room ({room_name}): {room_temp}°C\n"
                             f"• Boiler Outlet: {boiler_temp}°C\n"
-                            f"• Delta: +{delta}°C (Threshold: {threshold}°C)"
                         )
                         return True # Success! Exit loop early.
 
