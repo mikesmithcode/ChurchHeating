@@ -121,6 +121,17 @@ class AutomationController:
                     await self.heating.boost_room(room_name, temp=temp, duration_minutes=duration)
                     await self.bot.send_msg(f"🔥 Boosted **{room_name}** to {temp}°C for {duration} mins.")
 
+                elif text.startswith("/cancel"):
+                    parts = text.split(maxsplit=1)
+                    room_name = parts[1].strip() if len(parts) > 1 and parts[1].strip() else self.default_room
+                    try:
+                        await self.heating.cancel_boost(room_name)
+                        await self.bot.send_msg(f"🛑 Cancelled boost for **{room_name}**. Reverted to Auto schedule.")
+                    except ValueError as ve:
+                        await self.bot.send_msg(f"❌ Error: {ve}")
+                    except Exception as ex:
+                        await self.bot.send_msg(f"⚠️ Failed to cancel boost: {ex}")
+
                 elif text.startswith("/test"):
                     boost_temp = self.default_temp
                     room_name = self.default_room

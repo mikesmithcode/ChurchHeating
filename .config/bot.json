@@ -46,6 +46,11 @@
                 }
             ]
             },
+            {
+            "command": "/cancel",
+            "description": "Stops a boost",
+            "args": []
+        },
 
         {
             "command": "/test",

@@ -202,10 +202,12 @@ class WiserController:
             print(f"Error executing room boost: {ex}")
             raise
 
-    async def cancel_boost(self, room_name: str):
+    async def cancel_boost(self, room_name: str | None = None):
         """Cancels any active boost or manual override on a specified room, returning to Auto schedule."""
         if not self.wiser:
             raise ConnectionError("Not connected to Wiser Hub. Call connect() first.")
+
+        room_name = room_name or os.getenv("DEFAULT_ROOM_NAME", "Lounge")
 
         await self.wiser.read_hub_data()
         room = next((r for r in self.wiser.rooms.all if r.name.lower() == room_name.lower()), None)
