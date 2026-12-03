@@ -1,7 +1,9 @@
 import asyncio
+from datetime import timedelta
 import os
 from heating.bot import CommsBot
 from heating.config import load_config
+from heating.date_and_time import now_local
 from heating.wiser import WiserController  # Assuming your Wiser code is in wiser.py
 from heating.boilertemp import BoilerTemp
 
@@ -228,17 +230,41 @@ class AutomationController:
 
             await asyncio.sleep(poll_interval)
 
+    async def monitor_battery_levels(self, threshold: int = 10):
+        """Check device battery levels daily at 12:00 PM local time."""
+        while self.is_running:
+            now = now_local()
+            next_noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
+            if now >= next_noon:
+                next_noon += timedelta(days=1)
+            sleep_seconds = max((next_noon - now).total_seconds(), 1.0)
+            try:
+                await asyncio.sleep(sleep_seconds)
+                battery_list = await self.heating.get_device_battery()
+                for dev in battery_list:
+                    pct = dev.get("battery_percentage")
+                    if pct is not None and pct < threshold:
+                        room_name = dev.get("room", "Unknown")
+                        await self.bot.send_msg(
+                            f"The battery in {room_name} is below {threshold}% and needs replacing"
+                        )
+            except asyncio.CancelledError:
+                break
+            except Exception as ex:
+                print(f"⚠️ Error checking battery levels: {ex}")
+
     async def run(self):
         """Main entrypoint starting all concurrent background workers."""
         await self.initialize()
 
-        # Start the message listener and heating monitor tasks
+        # Start the message listener, heating monitor, and daily battery check tasks
         message_task = asyncio.create_task(self.handle_telegram_messages())
         monitor_task = asyncio.create_task(self.monitor_calling_for_heat())
+        battery_task = asyncio.create_task(self.monitor_battery_levels())
 
         try:
             # Keep the event loop running concurrently
-            await asyncio.gather(message_task, monitor_task)
+            await asyncio.gather(message_task, monitor_task, battery_task)
         except KeyboardInterrupt:
             print("\nShutting down controller gracefully...")
         finally:
