@@ -6,10 +6,10 @@ from pathlib import Path
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
-from heating.config import GOOGLE_CREDENTIALS_DEFAULT, load_config
+from heating.config import CONFIG_DIR, GOOGLE_CREDENTIALS_DEFAULT, get_setting, load_config
 from heating.date_and_time import parse_date, today_local
 
-SCOPES = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
+SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
 
 def _client(credentials_path: str):
@@ -89,6 +89,23 @@ def download_schedule(
     return out_csv
 
 
+def append_heating_log(
+    credentials_path: str,
+    spreadsheet_id: str,
+    row: list,
+    tab: str = "Sheet1",
+) -> None:
+    """Append a single telemetry row to the heating log Google Sheet."""
+    svc = _client(credentials_path)
+    svc.spreadsheets().values().append(
+        spreadsheetId=spreadsheet_id,
+        range=f"{tab}!A:F",
+        valueInputOption="USER_ENTERED",
+        insertDataOption="INSERT_ROWS",
+        body={"values": [row]},
+    ).execute()
+
+
 def download_preheat(
     credentials_path: str,
     spreadsheet_id: str,
@@ -107,13 +124,31 @@ def download_preheat(
     return out_csv
 
 
+def append_heating_log(
+    credentials_path: str,
+    spreadsheet_id: str,
+    row: list,
+    tab: str = "Sheet1",
+) -> None:
+    """Append a single telemetry row to the heating log Google Sheet."""
+    svc = _client(credentials_path)
+    svc.spreadsheets().values().append(
+        spreadsheetId=spreadsheet_id,
+        range=f"{tab}!A:F",
+        valueInputOption="USER_ENTERED",
+        insertDataOption="INSERT_ROWS",
+        body={"values": [row]},
+    ).execute()
+
+
 if __name__ == "__main__":
     load_config()
 
-    creds_file = os.environ.get("GOOGLE_CREDENTIALS_PATH", str(GOOGLE_CREDENTIALS_DEFAULT))
-    schedule_id = os.environ["SCHEDULE_SHEET_ID"]
-    preheat_id = os.environ["PREHEAT_SHEET_ID"]
-    preheat_tab = os.environ.get("PREHEAT_TAB", "Sheet1")
+    creds_setting = get_setting("GOOGLE_CREDENTIALS_PATH")
+    creds_file = str(CONFIG_DIR / creds_setting) if creds_setting else str(GOOGLE_CREDENTIALS_DEFAULT)
+    schedule_id = get_setting("SCHEDULE_SHEET_ID")
+    preheat_id = get_setting("PREHEAT_SHEET_ID")
+    preheat_tab = get_setting("PREHEAT_TAB", "Sheet1")
 
     sched_file = download_schedule(creds_file, schedule_id)
     preheat_file = download_preheat(creds_file, preheat_id, tab=preheat_tab)

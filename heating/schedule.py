@@ -4,6 +4,7 @@ import os
 from datetime import date, datetime
 from pathlib import Path
 
+from heating.config import get_setting
 from heating.date_and_time import (
     combine_local,
     format_hhmm,
@@ -80,7 +81,7 @@ def build_day_schedule(
     """Return a {'HH:MM': temp_or_off} timetable, or {'00:00': off_value} if empty."""
     off_timetable: dict[str, float | str] = {"00:00": off_value}
     day = _normalize_date(target_date)
-    raw_temp = default_temp if default_temp is not None else os.getenv("DEFAULT_TEMP", "18.0")
+    raw_temp = default_temp if default_temp is not None else get_setting("DEFAULT_TEMP", 18.0)
     target_temp = float(raw_temp)
 
     if not schedule_csv.exists():

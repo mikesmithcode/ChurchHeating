@@ -4,7 +4,7 @@ from datetime import datetime
 from aioWiserHeatAPI.wiserhub import WiserAPI
 from aioWiserHeatAPI.helpers.temp import _WiserTemperatureFunctions as tf
 from aioWiserHeatAPI.const import TEMP_OFF
-from heating.config import load_config
+from heating.config import get_setting, load_config
 
 load_config()
 
@@ -48,14 +48,15 @@ class WiserController:
         setpoint_temp = raw_setpoint if raw_setpoint is not None and raw_setpoint >= 0 else "Off"
 
         calling_for_heat = getattr(room, "is_heating", False)
-                        
-        
+        outside_temp = getattr(getattr(self.wiser, "system", None), "outside_temperature", None)
+
         room_dict = {
             "room": room_name,
             "timestamp": timestamp,
             "current_temp": current_temp,
             "setpoint_temp": setpoint_temp,
-            "calling_for_heat": calling_for_heat
+            "calling_for_heat": calling_for_heat,
+            "outside_temp": outside_temp,
         }
 
         return room_dict
@@ -207,7 +208,7 @@ class WiserController:
         if not self.wiser:
             raise ConnectionError("Not connected to Wiser Hub. Call connect() first.")
 
-        room_name = room_name or os.getenv("DEFAULT_ROOM_NAME", "Lounge")
+        room_name = room_name or get_setting("DEFAULT_ROOM_NAME", "Lounge")
 
         await self.wiser.read_hub_data()
         room = next((r for r in self.wiser.rooms.all if r.name.lower() == room_name.lower()), None)

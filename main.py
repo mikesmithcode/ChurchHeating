@@ -2,8 +2,9 @@ import asyncio
 from datetime import timedelta
 import os
 from heating.bot import CommsBot
-from heating.config import load_config
+from heating.config import CONFIG_DIR, GOOGLE_CREDENTIALS_DEFAULT, get_setting, load_config
 from heating.date_and_time import now_local
+from heating.gsheets_client import append_heating_log
 from heating.wiser import WiserController  # Assuming your Wiser code is in wiser.py
 from heating.boilertemp import BoilerTemp
 
@@ -20,9 +21,9 @@ class AutomationController:
         self._active_task = None
         self._boiler_check_task: asyncio.Task | None = None
         #Defaults
-        self.default_room = os.getenv("DEFAULT_ROOM_NAME")
-        self.default_temp = float(os.getenv("DEFAULT_TEMP" , "17"))
-        self.default_boost_time = int(os.getenv("DEFAULT_BOOST_TIME", "120"))
+        self.default_room = get_setting("DEFAULT_ROOM_NAME", "Lounge")
+        self.default_temp = float(get_setting("DEFAULT_TEMP", 17.0))
+        self.default_boost_time = int(get_setting("DEFAULT_BOOST_TIME", 120))
 
     async def initialize(self):
         """Connects to the Wiser Hub and starts the Telegram bot listener."""
@@ -253,18 +254,111 @@ class AutomationController:
             except Exception as ex:
                 print(f"⚠️ Error checking battery levels: {ex}")
 
+    async def monitor_scheduled_tests(self):
+        """Run trigger_boiler_check on configured test_days at test_time (24hr HH:MM)."""
+        day_map = {
+            "mon": 0, "monday": 0,
+            "tue": 1, "tues": 1, "tuesday": 1,
+            "wed": 2, "weds": 2, "wednesday": 2,
+            "thu": 3, "thur": 3, "thurs": 3, "thursday": 3,
+            "fri": 4, "friday": 4,
+            "sat": 5, "saturday": 5,
+            "sun": 6, "sunday": 6,
+        }
+
+        while self.is_running:
+            raw_days = get_setting("TEST_DAYS", [])
+            raw_time = get_setting("TEST_TIME", "")
+            target_weekdays = {
+                day_map[d.strip().lower()]
+                for d in raw_days
+                if isinstance(d, str) and d.strip().lower() in day_map
+            }
+
+            if not target_weekdays or not raw_time:
+                await asyncio.sleep(3600)
+                continue
+
+            try:
+                hour_str, minute_str = str(raw_time).strip().split(":", 1)
+                hour, minute = int(hour_str), int(minute_str)
+                now = now_local()
+                next_run = None
+                for offset in range(0, 8):
+                    candidate = (now + timedelta(days=offset)).replace(
+                        hour=hour, minute=minute, second=0, microsecond=0
+                    )
+                    if candidate.weekday() in target_weekdays and candidate > now:
+                        next_run = candidate
+                        break
+
+                if next_run is None:
+                    await asyncio.sleep(3600)
+                    continue
+
+                sleep_seconds = max((next_run - now).total_seconds(), 1.0)
+                await asyncio.sleep(sleep_seconds)
+                self._start_boiler_check(self.default_room)
+            except asyncio.CancelledError:
+                break
+            except Exception as ex:
+                print(f"⚠️ Error in scheduled boiler test: {ex}")
+                await asyncio.sleep(60)
+
+    async def monitor_heating_log(self):
+        """Log room and boiler temperatures to the HEATING_LOG Google Sheet every LOG_PERIOD minutes."""
+        while self.is_running:
+            log_period_mins = float(get_setting("LOG_PERIOD", 0) or 0)
+            heating_log_id = get_setting("HEATING_LOG")
+            if log_period_mins <= 0 or not heating_log_id:
+                await asyncio.sleep(3600)
+                continue
+
+            creds_setting = get_setting("GOOGLE_CREDENTIALS_PATH")
+            creds_file = (
+                str(CONFIG_DIR / creds_setting)
+                if creds_setting
+                else str(GOOGLE_CREDENTIALS_DEFAULT)
+            )
+            tab = get_setting("HEATING_LOG_TAB", "Sheet1")
+
+            try:
+                room_data = await self.heating.get_room(self.default_room)
+                boiler_temp = await asyncio.to_thread(self.thermometer.read)
+                row = [
+                    room_data.get("timestamp"),
+                    room_data.get("current_temp"),
+                    room_data.get("setpoint_temp"),
+                    room_data.get("calling_for_heat"),
+                    room_data.get("outside_temp"),
+                    boiler_temp,
+                ]
+                await asyncio.to_thread(
+                    append_heating_log, creds_file, heating_log_id, row, tab
+                )
+            except asyncio.CancelledError:
+                break
+            except Exception as ex:
+                print(f"⚠️ Error logging heating telemetry: {ex}")
+
+            await asyncio.sleep(log_period_mins * 60)
+
     async def run(self):
         """Main entrypoint starting all concurrent background workers."""
         await self.initialize()
 
-        # Start the message listener, heating monitor, and daily battery check tasks
+        # Start the message listener, heating monitor, daily battery check, scheduled test, and telemetry log tasks
         message_task = asyncio.create_task(self.handle_telegram_messages())
         monitor_task = asyncio.create_task(self.monitor_calling_for_heat())
         battery_task = asyncio.create_task(self.monitor_battery_levels())
+        scheduled_test_task = asyncio.create_task(self.monitor_scheduled_tests())
+        log_task = asyncio.create_task(self.monitor_heating_log())
 
         try:
             # Keep the event loop running concurrently
-            await asyncio.gather(message_task, monitor_task, battery_task)
+            await asyncio.gather(
+                message_task, monitor_task, battery_task, scheduled_test_task, log_task
+            )
         except KeyboardInterrupt:
             print("\nShutting down controller gracefully...")
         finally:

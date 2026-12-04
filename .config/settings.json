@@ -1,0 +1,12 @@
+{
+    "GOOGLE_CREDENTIALS_PATH": "google.json",
+    "PREHEAT_SHEET_ID": "1G2NrWp4n1JAWLkooMoORnTHEU7Q7FomqBJBEHaGXTa0",
+    "SCHEDULE_SHEET_ID": "1eozbtog2uwpYtvObGFXA5tZEVD3tb-Fz-WCnPe6P5V8",
+    "HEATING_LOG":"1Frp8uAExbLGLMc9TcW7jsdidNsblNC88YXbkueNyW58",
+    "DEFAULT_ROOM_NAME": "Front Room",
+    "DEFAULT_TEMP": 17.0,
+    "DEFAULT_BOOST_TIME": 120,
+    "TEST_DAYS": ["mon", "wed", "sat"],
+    "TEST_TIME": "13:00",
+    "LOG_PERIOD":30
+}
