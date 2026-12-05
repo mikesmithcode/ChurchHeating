@@ -57,7 +57,8 @@ class CommsBot:
                     if cmd:
                         self.standard_cmds[cmd] = {
                             "description": item.get("description", ""),
-                            "args": item.get("args", [])
+                            "args": item.get("args", []),
+                            "examples":item.get("examples",[]),
                         }
                 return data
         except FileNotFoundError:
