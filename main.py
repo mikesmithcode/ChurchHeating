@@ -86,9 +86,11 @@ class AutomationController:
                     self._clear_failure("Wiser")
                     heating_status = "Yes 🔥" if room_data["calling_for_heat"] else "No ❄️"
                     response_text = (
+                        "Summary of Temperatures ({timestamp}):\n\n"
                         f"• Current Temp: {room_data['current_temp']}°C\n"
-                        f"• Setpoint: {room_data['setpoint_temp']}\n"
-                        f"• Calling for Heat: {heating_status}"
+                        f"• Setpoint Temp: {room_data['setpoint_temp']}\n"
+                        f"• Calling for Heat: {heating_status}\n"
+                        f"• Outside Temp: {room_data['outside_temp']}"
                     )
                     await self.bot.send_msg(response_text)
 
@@ -125,7 +127,7 @@ class AutomationController:
                         if len(parts) > 1:
                             duration = int(parts[1])
                         if len(parts) > 2:
-                            temp = parts[2]
+                            temp = float(parts[2])
                         if len(parts) > 3:
                             raise ValueError("Too many arguments")
 
@@ -296,7 +298,7 @@ class AutomationController:
             if is_working:
                 try:
                     await self.bot.send_msg(
-                        f"✅ **Boiler Status: WORKING** (Attempt {attempt}/{max_attempts})\n"
+                        f"✅ **Boiler Status: WORKING** \n(Attempt {attempt}/{max_attempts})\n\n"
                         f"• Room Temperature: {room_temp}°C\n"
                         f"• Boiler Pipe Temp: {boiler_temp}°C\n"
                     )
@@ -311,8 +313,7 @@ class AutomationController:
         # If the loop completes without ever returning True, all attempts failed
         try:
             await self.bot.send_msg(
-                f"❌ **Boiler Check Failed:** Could not confirm heat after {max_attempts} attempts "
-                f"(threshold {threshold}°C not met)."
+                f"❌ **Boiler Status: Not Working** \n\n Could not confirm heat after {max_attempts} attempts"
             )
         except Exception as ex:
             await self._report_failure(
@@ -329,26 +330,28 @@ class AutomationController:
                 self.trigger_boiler_check()
             )
 
-    async def monitor_calling_for_heat(self, poll_interval: int = 300):
-        """Poll Wiser and trigger a boiler check when calling_for_heat toggles False -> True."""
-        was_calling: bool | None = None
+    async def monitor_setpoint(self, poll_interval: int = 300):
+        """Trigger a boiler check when the room setpoint changes from Off to a value."""
+        was_setpoint_active: bool | None = None
         while self.is_running:
             try:
                 room_data = await self.heating.get_room()
-                is_calling = bool(room_data.get("calling_for_heat", False))
+                is_setpoint_active = isinstance(
+                    room_data.get("setpoint_temp"), (int, float)
+                )
 
-                if was_calling is False and is_calling:
-                    print(f"🔥 calling for heat; triggering boiler check.")
+                if was_setpoint_active is False and is_setpoint_active:
+                    print("🔥 room setpoint enabled; triggering boiler check.")
                     self._start_boiler_check()
 
-                was_calling = is_calling
+                was_setpoint_active = is_setpoint_active
                 self._clear_failure("Wiser")
             except asyncio.CancelledError:
                 break
             except Exception as ex:
                 await self._report_failure(
                     "Wiser",
-                    "⚠️ Could not check heating demand. Check the heating system.",
+                    "⚠️ Could not check the room setpoint. Check the heating system.",
                     ex,
                 )
 
@@ -555,7 +558,7 @@ class AutomationController:
 
         # Start the message listener, heating monitor, daily battery check, scheduled test, and telemetry log tasks
         message_task = asyncio.create_task(self.handle_telegram_messages())
-        monitor_task = asyncio.create_task(self.monitor_calling_for_heat())
+        monitor_task = asyncio.create_task(self.monitor_setpoint())
         battery_task = asyncio.create_task(self.monitor_battery_levels())
         scheduled_test_task = asyncio.create_task(self.monitor_scheduled_tests())
         log_task = asyncio.create_task(self.monitor_heating_log())

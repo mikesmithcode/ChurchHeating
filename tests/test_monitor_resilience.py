@@ -30,6 +30,14 @@ class FakeHeating:
         return []
 
 
+class SetpointHeating:
+    def __init__(self, room_data: list[dict[str, object]]) -> None:
+        self.room_data = iter(room_data)
+
+    async def get_room(self) -> dict[str, object]:
+        return next(self.room_data)
+
+
 class MonitorResilienceTests(unittest.IsolatedAsyncioTestCase):
     def _controller(
         self, heating: FakeHeating | None = None
@@ -43,6 +51,39 @@ class MonitorResilienceTests(unittest.IsolatedAsyncioTestCase):
             controller = AutomationController()
         controller.is_running = True
         return controller, bot
+
+    async def test_setpoint_monitor_triggers_only_on_off_to_numeric_transition(
+        self,
+    ) -> None:
+        heating = SetpointHeating(
+            [
+                {"setpoint_temp": "Off", "calling_for_heat": False},
+                {"setpoint_temp": 14.5, "calling_for_heat": True},
+                {"setpoint_temp": 14.5, "calling_for_heat": False},
+                {"setpoint_temp": 14.5, "calling_for_heat": True},
+                {"setpoint_temp": 18, "calling_for_heat": True},
+                {"setpoint_temp": "Off", "calling_for_heat": False},
+                {"setpoint_temp": 18, "calling_for_heat": True},
+            ]
+        )
+        controller, _ = self._controller(heating)
+        boiler_checks: list[None] = []
+        controller._start_boiler_check = lambda: boiler_checks.append(None)
+        polls = 0
+
+        async def sleep(_delay: float) -> None:
+            nonlocal polls
+            polls += 1
+            if polls == 7:
+                controller.is_running = False
+
+        with (
+            patch("builtins.print"),
+            patch("main.asyncio.sleep", new=sleep),
+        ):
+            await controller.monitor_setpoint()
+
+        self.assertEqual(len(boiler_checks), 2)
 
     async def test_scheduled_tests_recover_from_invalid_settings(self) -> None:
         controller, bot = self._controller()

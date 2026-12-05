@@ -105,7 +105,7 @@ class CommsBot:
                         req_str = "required" if arg.get("required") else "optional"
                         help_msg += f"  - `{arg.get('name')}` ({arg.get('type')}, {req_str}): {arg.get('description')}\n"
 
-                print("Examples ", examples)
+                print("\nExamples ", examples)
                 if examples:
                     help_msg += "• **Examples:**\n"
                     for example in examples:
