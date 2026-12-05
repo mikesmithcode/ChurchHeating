@@ -35,9 +35,7 @@ class FakeHeating:
             raise self.result
         return self.result
 
-    async def get_room(self, _room_name: str) -> dict[str, int]:
-        if not _room_name:
-            raise ValueError("room name is required")
+    async def get_room(self) -> dict[str, int]:
         return {"current_temp": 20}
 
 
@@ -61,7 +59,6 @@ class AutomationFailureNotificationTests(unittest.IsolatedAsyncioTestCase):
         controller.is_running = True
 
         settings = {
-            "DEFAULT_ROOM_NAME": "Lounge",
             "DEFAULT_TEMP": 17.0,
             "DEFAULT_BOOST_TIME": 120,
         }
