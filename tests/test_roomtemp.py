@@ -11,10 +11,9 @@ from heating.wiser import WiserController
 
 async def main() -> None:
     load_config()
-    room_name = get_setting("DEFAULT_ROOM_NAME", "Lounge")
     controller = WiserController()
     await controller.connect()
-    room_dict = await controller.get_room(room_name)
+    room_dict = await controller.get_room()
     print(room_dict)
 
 

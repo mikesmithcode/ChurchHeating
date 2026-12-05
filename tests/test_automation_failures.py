@@ -102,7 +102,7 @@ class AutomationFailureNotificationTests(unittest.IsolatedAsyncioTestCase):
             controller = AutomationController()
 
         with patch("builtins.print"):
-            result = await controller.trigger_boiler_check("Lounge")
+            result = await controller.trigger_boiler_check()
 
         self.assertFalse(result)
         self.assertTrue(any("thermometer" in message.lower() for message in bot.messages))
