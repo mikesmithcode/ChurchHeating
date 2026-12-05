@@ -45,21 +45,7 @@
         {
             "command": "/test",
             "description": "Runs a test to check the heating is working",
-            "args": [
-                {
-                "name": "temp",
-                "type": "float",
-                "required": false,
-                "default": 20.0,
-                "description": "Target temperature in degrees Celsius"
-                },
-                {
-                "name": "duration_minutes",
-                "type": "integer",
-                "required": false,
-                "default": 60,
-                "description": "Duration of the boost in minutes"
-                }],
+            "args": [],
             "examples":[]
         }
     ]
