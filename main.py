@@ -1,12 +1,11 @@
 import asyncio
 from datetime import timedelta
-import os
 from heating.bot import CommsBot
 from heating.config import CONFIG_DIR, GOOGLE_CREDENTIALS_DEFAULT, get_setting, load_config
 from heating.date_and_time import now_local
 from heating.gsheets_client import append_heating_log
 from heating.wiser import WiserController  # Assuming your Wiser code is in wiser.py
-from heating.boilertemp import BoilerTemp
+from heating.temperature import BoilerTemp
 
 load_config()
 
@@ -20,17 +19,37 @@ class AutomationController:
         self.is_running = False
         self._active_task = None
         self._boiler_check_task: asyncio.Task | None = None
-        #Defaults
-        self.default_room = get_setting("DEFAULT_ROOM_NAME", "Lounge")
-        self.default_temp = float(get_setting("DEFAULT_TEMP", 17.0))
-        self.default_boost_time = int(get_setting("DEFAULT_BOOST_TIME", 120))
+        self._reported_failures: set[str] = set()
+
+    async def _report_failure(
+        self, service: str, message: str, error: Exception
+    ) -> None:
+        print(f"⚠️ {service} request failed: {error}")
+        if service in self._reported_failures:
+            return
+
+        self._reported_failures.add(service)
+        try:
+            await self.bot.send_msg(message)
+        except Exception as notification_error:
+            print(
+                f"⚠️ Failed to notify Telegram about {service} failure: "
+                f"{notification_error}"
+            )
+
+    def _clear_failure(self, service: str) -> None:
+        self._reported_failures.discard(service)
 
     async def initialize(self):
         """Connects to the Wiser Hub and starts the Telegram bot listener."""
         print("Initializing Automation Controller...")
         
         # Connect to Wiser Hub first
-        await self.heating.connect()
+        try:
+            await self.heating.connect()
+        except Exception as ex:
+            print(f"⚠️ Wiser connection failed during startup: {ex}")
+            raise
         
         # Start the Telegram Bot (performs handshake & polling)
         await self.bot.start()
@@ -50,48 +69,57 @@ class AutomationController:
 
                 # Command Routing
                 if text.startswith("/temp"):
-                    room_name = self.default_room
+                    room_name = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
 
                     try:
                         room_data = await self.heating.get_room(room_name)
-                        heating_status = "Yes 🔥" if room_data['calling_for_heat'] else "No ❄️"
-                        response_text = (
-                            f"🌡️ **Room:** {room_data['room']}\n"
-                            f"• Current Temp: {room_data['current_temp']}°C\n"
-                            f"• Setpoint: {room_data['setpoint_temp']}\n"
-                            f"• Calling for Heat: {heating_status}"
-                        )
-                        await self.bot.send_msg(response_text)
-                    except ValueError as ve:
-                        await self.bot.send_msg(f"❌ Error: {ve}")
                     except Exception as ex:
-                        await self.bot.send_msg(f"⚠️ Failed to retrieve room data: {ex}")
+                        await self._report_failure(
+                            "Wiser",
+                            "⚠️ Could not retrieve room data. Check the heating system and application logs.",
+                            ex,
+                        )
+                        continue
+
+                    self._clear_failure("Wiser")
+                    heating_status = "Yes 🔥" if room_data["calling_for_heat"] else "No ❄️"
+                    response_text = (
+                        f"🌡️ **Room:** {room_data['room']}\n"
+                        f"• Current Temp: {room_data['current_temp']}°C\n"
+                        f"• Setpoint: {room_data['setpoint_temp']}\n"
+                        f"• Calling for Heat: {heating_status}"
+                    )
+                    await self.bot.send_msg(response_text)
 
                 elif text.startswith("/battery"):
                     try:
                         battery_list = await self.heating.get_device_battery()
-                        if not battery_list:
-                            await self.bot.send_msg("🔋 No battery devices found.")
-                        else:
-                            # Format each device in the battery status list
-                            battery_lines = []
-                            for dev in battery_list:
-                                battery_lines.append(
-                                    f"• **{dev['room']}** ({dev['device_type']}): {dev['battery_percentage']}%"
-                                )
-                            response_text = "🔋 **Device Batteries:**\n" + "\n".join(battery_lines)
-                            await self.bot.send_msg(response_text)
-                    except ValueError as ve:
-                        await self.bot.send_msg(f"❌ Error: {ve}")
                     except Exception as ex:
-                        await self.bot.send_msg(f"⚠️ Failed to retrieve battery data: {ex}")
+                        await self._report_failure(
+                            "Wiser",
+                            "⚠️ Could not retrieve battery data. Check the heating system and application logs.",
+                            ex,
+                        )
+                        continue
+
+                    self._clear_failure("Wiser")
+                    if not battery_list:
+                        await self.bot.send_msg("🔋 No battery devices found.")
+                    else:
+                        battery_lines = [
+                            f"• **{dev['room']}** ({dev['device_type']}): {dev['battery_percentage']}%"
+                            for dev in battery_list
+                        ]
+                        response_text = "🔋 **Device Batteries:**\n" + "\n".join(battery_lines)
+                        await self.bot.send_msg(response_text)
+
                 elif text.startswith("/boost"):
                     parts = text.split()
                     
                     # Defaults
-                    room_name = self.default_room
-                    temp = self.default_temp
-                    duration = self.default_boost_time
+                    room_name = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
+                    temp = float(get_setting("DEFAULT_TEMP", 17.0))
+                    duration = int(get_setting("DEFAULT_BOOST_TIME", 180))
                     
                     try:
                         if len(parts) > 1:
@@ -116,40 +144,113 @@ class AutomationController:
                         await self.bot.send_msg(
                             "❌ **Invalid argument format.**\n"
                             "Examples:\n"
-                            "• `/boost 18 60` ({self.default_room} at 18°C for 60mins)\n"
+                            "• `/boost 18 60` (18°C for 60mins)\n"
                         )
                         return
 
-                    # Execute boost command
-                    await self.heating.boost_room(room_name, temp=temp, duration_minutes=duration)
+                    try:
+                        success = await self.heating.boost_room(
+                            room_name, temp=temp, duration_minutes=duration
+                        )
+                    except Exception as ex:
+                        await self._report_failure(
+                            "Wiser",
+                            "⚠️ The boost request failed. Check the heating system and application logs.",
+                            ex,
+                        )
+                        continue
+
+                    if not success:
+                        await self._report_failure(
+                            "Wiser",
+                            "⚠️ The boost request failed because Wiser did not confirm it.",
+                            RuntimeError("Wiser did not confirm the boost."),
+                        )
+                        continue
+
+                    self._clear_failure("Wiser")
                     await self.bot.send_msg(f"🔥 Boosted **{room_name}** to {temp}°C for {duration} mins.")
 
                 elif text.startswith("/cancel"):
                     parts = text.split(maxsplit=1)
-                    room_name = parts[1].strip() if len(parts) > 1 and parts[1].strip() else self.default_room
+                    room_name = parts[1].strip() if len(parts) > 1 and parts[1].strip() else get_setting("DEFAULT_ROOM_NAME", "MainChurch")
                     try:
-                        await self.heating.cancel_boost(room_name)
-                        await self.bot.send_msg(f"🛑 Cancelled boost for **{room_name}**. Reverted to Auto schedule.")
-                    except ValueError as ve:
-                        await self.bot.send_msg(f"❌ Error: {ve}")
+                        success = await self.heating.cancel_boost(room_name)
                     except Exception as ex:
-                        await self.bot.send_msg(f"⚠️ Failed to cancel boost: {ex}")
+                        await self._report_failure(
+                            "Wiser",
+                            "⚠️ The cancel request failed. Check the heating system and application logs.",
+                            ex,
+                        )
+                        continue
+
+                    if not success:
+                        await self._report_failure(
+                            "Wiser",
+                            "⚠️ Wiser did not confirm the cancel request.",
+                            RuntimeError("Wiser did not confirm the cancel request."),
+                        )
+                        continue
+
+                    self._clear_failure("Wiser")
+                    await self.bot.send_msg(f"🛑 Cancelled boost for **{room_name}**. Reverted to Auto schedule.")
 
                 elif text.startswith("/test"):
-                    boost_temp = self.default_temp
-                    room_name = self.default_room
-                    boost_duration = self.default_boost_time
+                    boost_temp = float(get_setting("DEFAULT_TEMP", 17.0))
+                    room_name = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
+                    boost_duration = int(get_setting("DEFAULT_BOOST_TIME", 180))
 
                     async def run_checked_boost():
                         try:
                             await self.bot.send_msg(f"🔥 Boosting **{room_name}** to {boost_temp}°C to test boiler...\n This can take a few minutes.")
-                            await self.heating.boost_room(room_name, temp=boost_temp, duration_minutes=boost_duration)
+                        except Exception as ex:
+                            await self._report_failure(
+                                "Telegram",
+                                "⚠️ Telegram could not send the boiler-test update. Check the application logs.",
+                                ex,
+                            )
+
+                        try:
+                            success = await self.heating.boost_room(
+                                room_name,
+                                temp=boost_temp,
+                                duration_minutes=boost_duration,
+                            )
+                            if not success:
+                                await self._report_failure(
+                                    "Wiser",
+                                    "⚠️ The boiler-test boost failed because Wiser did not confirm it.",
+                                    RuntimeError("Wiser did not confirm the boiler-test boost."),
+                                )
+                                return
+
+                            self._clear_failure("Wiser")
                             self._start_boiler_check(room_name)
                             if self._boiler_check_task is not None:
                                 await self._boiler_check_task
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as ex:
+                            await self._report_failure(
+                                "Wiser",
+                                "⚠️ The boiler-test request failed. Check the heating system and application logs.",
+                                ex,
+                            )
                         finally:
-                            await self.heating.cancel_boost(room_name)
-                            await self.bot.send_msg(f"Test complete.")
+                            try:
+                                cancelled = await self.heating.cancel_boost(room_name)
+                                if not cancelled:
+                                    await self._report_failure(
+                                        "Wiser cancellation",
+                                        "⚠️ Wiser did not confirm cancellation of the boiler-test boost.",
+                                        RuntimeError("Wiser did not confirm cancellation."),
+                                    )
+                            except Exception as ex:
+                                await self._report_failure(
+                                    "Wiser cancellation",
+                                    "⚠️ Could not cancel the boiler-test boost. Check the heating system and application logs.",
+                                    ex,
+                                )
 
                     # Spawn the complete workflow as a background task so it doesn't block the bot
                     asyncio.create_task(run_checked_boost())
@@ -163,15 +264,29 @@ class AutomationController:
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                print(f"⚠️ Error in message handler loop: {e}")
+                await self._report_failure(
+                    "Automation",
+                    "⚠️ The command could not be completed. Check the application logs.",
+                    e,
+                )
                 await asyncio.sleep(1)
 
-    async def trigger_boiler_check(self, room_name: str | None = None, delay_seconds: int = 180, threshold: float = 5.0, max_attempts: int = 3):
+    async def trigger_boiler_check(self, room_name: str | None = None):
         """
         Triggers a deferred check that loops up to `max_attempts` times silently on failure. 
         Exits early if confirmed working, or sends the final check failed message after all attempts fail.
         """
-        room_name = room_name or self.default_room
+        delay_seconds = get_setting("TRIGGER_DELAY_SECONDS", 180)
+        threshold = get_setting("TRIGGER_THRESHOLD", 5.0)
+        max_attempts = get_setting("TRIGGER_MAX_ATTEMPTS", 3)
+
+        if not room_name:
+            configured_room = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
+            room_name = (
+                configured_room
+                if isinstance(configured_room, str) and configured_room
+                else "MainChurch"
+            )
 
         for attempt in range(1, max_attempts + 1):
             # Wait for the warm-up/polling interval
@@ -179,29 +294,63 @@ class AutomationController:
 
             try:
                 room_data = await self.heating.get_room(room_name)
-                room_temp = room_data.get("current_temp")
-                boiler_temp = await asyncio.to_thread(self.thermometer.read)
-
-                if room_temp is not None and boiler_temp is not None:
-                    delta = round(boiler_temp - room_temp, 1)
-                    is_working = (boiler_temp - room_temp) > threshold
-
-                    if is_working:
-                        await self.bot.send_msg(
-                            f"✅ **Boiler Status: WORKING** (Attempt {attempt}/{max_attempts})\n"
-                            f"• Room ({room_name}): {room_temp}°C\n"
-                            f"• Boiler Outlet: {boiler_temp}°C\n"
-                        )
-                        return True # Success! Exit loop early.
-
             except Exception as ex:
-                print(f"Error during boiler check attempt {attempt}: {ex}")
+                await self._report_failure(
+                    "Wiser",
+                    "⚠️ The boiler check could not read room data. Check the heating system and application logs.",
+                    ex,
+                )
+                continue
+
+            room_temp = room_data.get("current_temp")
+            if room_temp is None:
+                await self._report_failure(
+                    "Wiser",
+                    "⚠️ The boiler check received no room-temperature reading.",
+                    ValueError("Wiser returned no room temperature."),
+                )
+                continue
+            self._clear_failure("Wiser")
+
+            try:
+                boiler_temp = await asyncio.to_thread(self.thermometer.read)
+            except Exception as ex:
+                await self._report_failure(
+                    "Thermometer",
+                    "⚠️ Could not read the boiler thermometer. Check the sensor and application logs.",
+                    ex,
+                )
+                continue
+            self._clear_failure("Thermometer")
+
+            is_working = (boiler_temp - room_temp) > threshold
+            if is_working:
+                try:
+                    await self.bot.send_msg(
+                        f"✅ **Boiler Status: WORKING** (Attempt {attempt}/{max_attempts})\n"
+                        f"• Room ({room_name}): {room_temp}°C\n"
+                        f"• Boiler Outlet: {boiler_temp}°C\n"
+                    )
+                except Exception as ex:
+                    await self._report_failure(
+                        "Telegram",
+                        "⚠️ Telegram could not send the boiler-check result. Check the application logs.",
+                        ex,
+                    )
+                return True
 
         # If the loop completes without ever returning True, all attempts failed
-        await self.bot.send_msg(
-            f"❌ **Boiler Check Failed:** Could not confirm heat after {max_attempts} attempts "
-            f"(threshold {threshold}°C not met for {room_name})."
-        )
+        try:
+            await self.bot.send_msg(
+                f"❌ **Boiler Check Failed:** Could not confirm heat after {max_attempts} attempts "
+                f"(threshold {threshold}°C not met for {room_name})."
+            )
+        except Exception as ex:
+            await self._report_failure(
+                "Telegram",
+                "⚠️ Telegram could not send the boiler-check failure result. Check the application logs.",
+                ex,
+            )
         return False
 
     def _start_boiler_check(self, room_name: str | None = None) -> None:
@@ -216,18 +365,24 @@ class AutomationController:
         was_calling: bool | None = None
         while self.is_running:
             try:
-                room_data = await self.heating.get_room(self.default_room)
+                room_name = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
+                room_data = await self.heating.get_room(room_name)
                 is_calling = bool(room_data.get("calling_for_heat", False))
 
                 if was_calling is False and is_calling:
-                    print(f"🔥 {self.default_room} started calling for heat; triggering boiler check.")
-                    self._start_boiler_check(self.default_room)
+                    print(f"🔥 {room_name} started calling for heat; triggering boiler check.")
+                    self._start_boiler_check(room_name)
 
                 was_calling = is_calling
+                self._clear_failure("Wiser")
             except asyncio.CancelledError:
                 break
             except Exception as ex:
-                print(f"⚠️ Error monitoring calling_for_heat: {ex}")
+                await self._report_failure(
+                    "Wiser",
+                    "⚠️ Could not check heating demand. Check the heating system.",
+                    ex,
+                )
 
             await asyncio.sleep(poll_interval)
 
@@ -242,17 +397,31 @@ class AutomationController:
             try:
                 await asyncio.sleep(sleep_seconds)
                 battery_list = await self.heating.get_device_battery()
-                for dev in battery_list:
-                    pct = dev.get("battery_percentage")
-                    if pct is not None and pct < threshold:
-                        room_name = dev.get("room", "Unknown")
-                        await self.bot.send_msg(
-                            f"The battery in {room_name} is below {threshold}% and needs replacing"
-                        )
             except asyncio.CancelledError:
                 break
             except Exception as ex:
-                print(f"⚠️ Error checking battery levels: {ex}")
+                await self._report_failure(
+                    "Wiser",
+                    "⚠️ Could not check device batteries. Check the heating system and application logs.",
+                    ex,
+                )
+                continue
+
+            self._clear_failure("Wiser")
+            for dev in battery_list:
+                pct = dev.get("battery_percentage")
+                if pct is not None and pct < threshold:
+                    room_name = dev.get("room", "Unknown")
+                    try:
+                        await self.bot.send_msg(
+                            f"The battery in {room_name} is below {threshold}% and needs replacing"
+                        )
+                    except Exception as ex:
+                        await self._report_failure(
+                            "Telegram",
+                            "⚠️ Telegram could not send a battery alert.",
+                            ex,
+                        )
 
     async def monitor_scheduled_tests(self):
         """Run trigger_boiler_check on configured test_days at test_time (24hr HH:MM)."""
@@ -298,11 +467,15 @@ class AutomationController:
 
                 sleep_seconds = max((next_run - now).total_seconds(), 1.0)
                 await asyncio.sleep(sleep_seconds)
-                self._start_boiler_check(self.default_room)
+                self._start_boiler_check(get_setting("DEFAULT_ROOM_NAME", "MainChurch"))
             except asyncio.CancelledError:
                 break
             except Exception as ex:
-                print(f"⚠️ Error in scheduled boiler test: {ex}")
+                await self._report_failure(
+                    "Configuration",
+                    "⚠️ The scheduled boiler test could not run.",
+                    ex,
+                )
                 await asyncio.sleep(60)
 
     async def monitor_heating_log(self):
@@ -322,9 +495,36 @@ class AutomationController:
             )
             tab = get_setting("HEATING_LOG_TAB", "Sheet1")
 
+            room_data = None
+            boiler_temp = None
             try:
-                room_data = await self.heating.get_room(self.default_room)
-                boiler_temp = await asyncio.to_thread(self.thermometer.read)
+                room_data = await self.heating.get_room(
+                    get_setting("DEFAULT_ROOM_NAME", "MainChurch")
+                )
+                self._clear_failure("Wiser")
+            except asyncio.CancelledError:
+                break
+            except Exception as ex:
+                await self._report_failure(
+                    "Wiser",
+                    "⚠️ Could not read room data for the heating log.",
+                    ex,
+                )
+
+            if room_data is not None:
+                try:
+                    boiler_temp = await asyncio.to_thread(self.thermometer.read)
+                    self._clear_failure("Thermometer")
+                except asyncio.CancelledError:
+                    break
+                except Exception as ex:
+                    await self._report_failure(
+                        "Thermometer",
+                        "⚠️ Could not read the boiler thermometer for the heating log.",
+                        ex,
+                    )
+
+            if room_data is not None and boiler_temp is not None:
                 row = [
                     room_data.get("timestamp"),
                     room_data.get("current_temp"),
@@ -333,13 +533,19 @@ class AutomationController:
                     room_data.get("outside_temp"),
                     boiler_temp,
                 ]
-                await asyncio.to_thread(
-                    append_heating_log, creds_file, heating_log_id, row, tab
-                )
-            except asyncio.CancelledError:
-                break
-            except Exception as ex:
-                print(f"⚠️ Error logging heating telemetry: {ex}")
+                try:
+                    await asyncio.to_thread(
+                        append_heating_log, creds_file, heating_log_id, row, tab
+                    )
+                    self._clear_failure("Google Sheets")
+                except asyncio.CancelledError:
+                    break
+                except Exception as ex:
+                    await self._report_failure(
+                        "Google Sheets",
+                        "⚠️ Could not write the heating log to Google Sheets.",
+                        ex,
+                    )
 
             await asyncio.sleep(log_period_mins * 60)
 

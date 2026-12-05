@@ -5,8 +5,11 @@
     "HEATING_LOG":"1Frp8uAExbLGLMc9TcW7jsdidNsblNC88YXbkueNyW58",
     "DEFAULT_ROOM_NAME": "Front Room",
     "DEFAULT_TEMP": 17.0,
-    "DEFAULT_BOOST_TIME": 120,
+    "DEFAULT_BOOST_TIME": 180,
     "TEST_DAYS": ["mon", "wed", "sat"],
     "TEST_TIME": "13:00",
-    "LOG_PERIOD":30
+    "LOG_PERIOD":30,
+    "TRIGGER_DELAY_SECONDS":180,
+    "TRIGGER_MAX_ATTEMPTS": 3,
+    "TRIGGER_THRESHOLD": 5.0
 }

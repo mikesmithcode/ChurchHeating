@@ -65,6 +65,7 @@ class WiserController:
         """
         Sets a native schedule timetable for a specified room on a given day 
         by routing directly through the Wiser REST controller with the correct schedule ID.
+        THIS NEEDS UPDATING BEFORE ADDING SCHEDULING
         """
         if not self.wiser:
             raise ConnectionError("Not connected to Wiser Hub. Call connect() first.")
@@ -176,7 +177,7 @@ class WiserController:
     
         return battery_status_list
 
-    async def boost_room(self, room_name: str, temp: float = 21.0, duration_minutes: int = 60):
+    async def boost_room(self, room_name: str, temp: float = 17.0, duration_minutes: int = 180):
         """
         Boosts a specific room to a target temperature for a set duration (in minutes).
         """

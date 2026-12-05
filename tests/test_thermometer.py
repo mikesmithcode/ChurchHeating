@@ -3,7 +3,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from heating.boilertemp import BoilerTemp
+from heating.temperature import BoilerTemp
 
 
 def main() -> None:

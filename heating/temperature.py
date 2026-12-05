@@ -2,6 +2,7 @@ from pathlib import Path
 import time
 
 
+
 class BoilerTemp:
     _devices_dir = Path("/sys/bus/w1/devices")
 
@@ -30,3 +31,4 @@ class BoilerTemp:
             time.sleep(0.2)
 
         raise TimeoutError("DS18B20 did not return a valid reading.")
+

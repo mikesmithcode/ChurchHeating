@@ -3,7 +3,7 @@
 ## Goal Description
 Set up a headless Raspberry Pi from scratch using an SD card to run the automated church heating control and telemetry stack (`heating`). Based on [pyproject.toml](file:///C:/Code/heating/pyproject.toml) and [README.md](file:///C:/Code/heating/README.md), the Pi needs:
 - Network access (for Wiser Heat API, Telegram bot, and Google Sheets API)
-- Python >= 3.11 managed via `uv`
+- Python >= 3.12 managed via `uv`
 - 1-Wire GPIO enabled for the DS18B20 boiler pipe thermometer (`boilertemp.py`)
 - A `systemd` service to keep `main.py` running reliably on boot
 
