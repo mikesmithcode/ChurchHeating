@@ -103,7 +103,7 @@ class AutomationFailureNotificationTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("builtins.print"):
             result = await controller.trigger_boiler_check(
-                "Lounge", delay_seconds=0, max_attempts=1
+                "Lounge"
             )
 
         self.assertFalse(result)
