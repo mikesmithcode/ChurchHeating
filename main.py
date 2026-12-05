@@ -326,7 +326,7 @@ class AutomationController:
             )
         return False
 
-    def _start_boiler_check(self, room_name: str | None = None) -> None:
+    def _start_boiler_check(self) -> None:
         """Start a boiler check in the background if one is not already running."""
         if self._boiler_check_task is None or self._boiler_check_task.done():
             self._boiler_check_task = asyncio.create_task(
@@ -338,13 +338,12 @@ class AutomationController:
         was_calling: bool | None = None
         while self.is_running:
             try:
-                room_name = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
-                room_data = await self.heating.get_room(room_name)
+                room_data = await self.heating.get_room()
                 is_calling = bool(room_data.get("calling_for_heat", False))
 
                 if was_calling is False and is_calling:
-                    print(f"🔥 {room_name} started calling for heat; triggering boiler check.")
-                    self._start_boiler_check(room_name)
+                    print(f"🔥 calling for heat; triggering boiler check.")
+                    self._start_boiler_check()
 
                 was_calling = is_calling
                 self._clear_failure("Wiser")
@@ -505,9 +504,7 @@ class AutomationController:
             room_data = None
             boiler_temp = None
             try:
-                room_data = await self.heating.get_room(
-                    get_setting("DEFAULT_ROOM_NAME", "MainChurch")
-                )
+                room_data = await self.heating.get_room()
                 self._clear_failure("Wiser")
             except asyncio.CancelledError:
                 break

@@ -14,3 +14,4 @@ uv.lock
 google.json
 
 .cache/
+.config/
