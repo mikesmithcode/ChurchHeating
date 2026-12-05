@@ -3,11 +3,15 @@ from datetime import timedelta
 from heating.bot import CommsBot
 from heating.config import CONFIG_DIR, GOOGLE_CREDENTIALS_DEFAULT, get_setting, load_config
 from heating.date_and_time import now_local
-from heating.gsheets_client import append_heating_log
+from heating.logging import append_heating_log
 from heating.wiser import WiserController  # Assuming your Wiser code is in wiser.py
 from heating.temperature import BoilerTemp
 
 load_config()
+
+CONFIG_RETRY_SECONDS = 60
+BATTERY_RETRY_SECONDS = 300
+
 
 class AutomationController:
     """Master controller that unifies CommsBot and WiserController on a single event loop."""
@@ -54,7 +58,7 @@ class AutomationController:
         # Start the Telegram Bot (performs handshake & polling)
         await self.bot.start()
         self.is_running = True
-        print("🤖 CommsBot and Wiser Controller are fully initialized and linked.")
+        print("🤖 SLHeating monitor active...")
 
     async def handle_telegram_messages(self):
         """Continuous background loop processing incoming Telegram commands."""
@@ -69,10 +73,8 @@ class AutomationController:
 
                 # Command Routing
                 if text.startswith("/temp"):
-                    room_name = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
-
                     try:
-                        room_data = await self.heating.get_room(room_name)
+                        room_data = await self.heating.get_room()
                     except Exception as ex:
                         await self._report_failure(
                             "Wiser",
@@ -84,7 +86,6 @@ class AutomationController:
                     self._clear_failure("Wiser")
                     heating_status = "Yes 🔥" if room_data["calling_for_heat"] else "No ❄️"
                     response_text = (
-                        f"🌡️ **Room:** {room_data['room']}\n"
                         f"• Current Temp: {room_data['current_temp']}°C\n"
                         f"• Setpoint: {room_data['setpoint_temp']}\n"
                         f"• Calling for Heat: {heating_status}"
@@ -117,41 +118,27 @@ class AutomationController:
                     parts = text.split()
                     
                     # Defaults
-                    room_name = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
                     temp = float(get_setting("DEFAULT_TEMP", 17.0))
                     duration = int(get_setting("DEFAULT_BOOST_TIME", 180))
                     
                     try:
                         if len(parts) > 1:
-                            if parts[1].isalpha():
-                                room_name = parts[1].strip()
-                                if len(parts) > 2:
-                                    val1 = float(parts[2])
-                                    if len(parts) > 3:
-                                        temp = val1
-                                        duration = int(parts[3])
-                                    else:
-                                        temp = val1
-                            else:
-                                val1 = float(parts[1])
-                                if len(parts) > 2:
-                                    temp = val1
-                                    duration = int(parts[2])
-                                else:
-                                    temp = val1
+                            duration = int(parts[1])
+                        if len(parts) > 2:
+                            temp = parts[2]
+                        if len(parts) > 3:
+                            raise ValueError("Too many arguments")
 
                     except ValueError:
                         await self.bot.send_msg(
                             "❌ **Invalid argument format.**\n"
                             "Examples:\n"
-                            "• `/boost 18 60` (18°C for 60mins)\n"
+                            "• `/boost 60 18.0` (60mins at 18°C)\n"
                         )
-                        return
+                        continue
 
                     try:
-                        success = await self.heating.boost_room(
-                            room_name, temp=temp, duration_minutes=duration
-                        )
+                        success = await self.heating.boost_room(temp=temp, duration_minutes=duration)
                     except Exception as ex:
                         await self._report_failure(
                             "Wiser",
@@ -169,13 +156,11 @@ class AutomationController:
                         continue
 
                     self._clear_failure("Wiser")
-                    await self.bot.send_msg(f"🔥 Boosted **{room_name}** to {temp}°C for {duration} mins.")
+                    await self.bot.send_msg(f"🔥 Boosted Temperature to {temp}°C for {duration} mins.")
 
                 elif text.startswith("/cancel"):
-                    parts = text.split(maxsplit=1)
-                    room_name = parts[1].strip() if len(parts) > 1 and parts[1].strip() else get_setting("DEFAULT_ROOM_NAME", "MainChurch")
                     try:
-                        success = await self.heating.cancel_boost(room_name)
+                        success = await self.heating.cancel_boost()
                     except Exception as ex:
                         await self._report_failure(
                             "Wiser",
@@ -254,10 +239,6 @@ class AutomationController:
 
                     # Spawn the complete workflow as a background task so it doesn't block the bot
                     asyncio.create_task(run_checked_boost())
-
-                elif text.startswith("/start"):
-                    await self.bot.send_msg("🤖 Bot is connected and active! Use `/temp <room>`, `/battery`, or `/check`.")
-
                 else:
                     await self.bot.send_msg(f"❓ Unknown command: `{text}`. Type `/start` for info.")
 
@@ -271,7 +252,7 @@ class AutomationController:
                 )
                 await asyncio.sleep(1)
 
-    async def trigger_boiler_check(self, room_name: str | None = None):
+    async def trigger_boiler_check(self):
         """
         Triggers a deferred check that loops up to `max_attempts` times silently on failure. 
         Exits early if confirmed working, or sends the final check failed message after all attempts fail.
@@ -279,21 +260,13 @@ class AutomationController:
         delay_seconds = get_setting("TRIGGER_DELAY_SECONDS", 180)
         threshold = get_setting("TRIGGER_THRESHOLD", 5.0)
         max_attempts = get_setting("TRIGGER_MAX_ATTEMPTS", 3)
-
-        if not room_name:
-            configured_room = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
-            room_name = (
-                configured_room
-                if isinstance(configured_room, str) and configured_room
-                else "MainChurch"
-            )
-
+        
         for attempt in range(1, max_attempts + 1):
             # Wait for the warm-up/polling interval
             await asyncio.sleep(delay_seconds)
 
             try:
-                room_data = await self.heating.get_room(room_name)
+                room_data = await self.heating.get_room()
             except Exception as ex:
                 await self._report_failure(
                     "Wiser",
@@ -328,8 +301,8 @@ class AutomationController:
                 try:
                     await self.bot.send_msg(
                         f"✅ **Boiler Status: WORKING** (Attempt {attempt}/{max_attempts})\n"
-                        f"• Room ({room_name}): {room_temp}°C\n"
-                        f"• Boiler Outlet: {boiler_temp}°C\n"
+                        f"• Room Temperature: {room_temp}°C\n"
+                        f"• Boiler Pipe Temp: {boiler_temp}°C\n"
                     )
                 except Exception as ex:
                     await self._report_failure(
@@ -357,7 +330,7 @@ class AutomationController:
         """Start a boiler check in the background if one is not already running."""
         if self._boiler_check_task is None or self._boiler_check_task.done():
             self._boiler_check_task = asyncio.create_task(
-                self.trigger_boiler_check(room_name=room_name)
+                self.trigger_boiler_check()
             )
 
     async def monitor_calling_for_heat(self, poll_interval: int = 300):
@@ -388,14 +361,20 @@ class AutomationController:
 
     async def monitor_battery_levels(self, threshold: int = 10):
         """Check device battery levels daily at 12:00 PM local time."""
+        retry_pending = False
         while self.is_running:
-            now = now_local()
-            next_noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
-            if now >= next_noon:
-                next_noon += timedelta(days=1)
-            sleep_seconds = max((next_noon - now).total_seconds(), 1.0)
+            if not retry_pending:
+                now = now_local()
+                next_noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
+                if now >= next_noon:
+                    next_noon += timedelta(days=1)
+                sleep_seconds = max((next_noon - now).total_seconds(), 1.0)
+                try:
+                    await asyncio.sleep(sleep_seconds)
+                except asyncio.CancelledError:
+                    break
+
             try:
-                await asyncio.sleep(sleep_seconds)
                 battery_list = await self.heating.get_device_battery()
             except asyncio.CancelledError:
                 break
@@ -405,8 +384,14 @@ class AutomationController:
                     "⚠️ Could not check device batteries. Check the heating system and application logs.",
                     ex,
                 )
+                retry_pending = True
+                try:
+                    await asyncio.sleep(BATTERY_RETRY_SECONDS)
+                except asyncio.CancelledError:
+                    break
                 continue
 
+            retry_pending = False
             self._clear_failure("Wiser")
             for dev in battery_list:
                 pct = dev.get("battery_percentage")
@@ -436,19 +421,23 @@ class AutomationController:
         }
 
         while self.is_running:
-            raw_days = get_setting("TEST_DAYS", [])
-            raw_time = get_setting("TEST_TIME", "")
-            target_weekdays = {
-                day_map[d.strip().lower()]
-                for d in raw_days
-                if isinstance(d, str) and d.strip().lower() in day_map
-            }
-
-            if not target_weekdays or not raw_time:
-                await asyncio.sleep(3600)
-                continue
-
             try:
+                raw_days = get_setting("TEST_DAYS", [])
+                raw_time = get_setting("TEST_TIME", "")
+                if not isinstance(raw_days, list):
+                    raise TypeError("TEST_DAYS must be a list of weekday names.")
+
+                target_weekdays = {
+                    day_map[d.strip().lower()]
+                    for d in raw_days
+                    if isinstance(d, str) and d.strip().lower() in day_map
+                }
+                self._clear_failure("Configuration")
+
+                if not target_weekdays or not raw_time:
+                    await asyncio.sleep(3600)
+                    continue
+
                 hour_str, minute_str = str(raw_time).strip().split(":", 1)
                 hour, minute = int(hour_str), int(minute_str)
                 now = now_local()
@@ -467,33 +456,51 @@ class AutomationController:
 
                 sleep_seconds = max((next_run - now).total_seconds(), 1.0)
                 await asyncio.sleep(sleep_seconds)
-                self._start_boiler_check(get_setting("DEFAULT_ROOM_NAME", "MainChurch"))
+                if self.is_running:
+                    self._start_boiler_check(get_setting("DEFAULT_ROOM_NAME", "MainChurch"))
             except asyncio.CancelledError:
                 break
             except Exception as ex:
                 await self._report_failure(
                     "Configuration",
-                    "⚠️ The scheduled boiler test could not run.",
+                    "⚠️ The scheduled boiler test could not run. Check the schedule settings and application logs.",
                     ex,
                 )
-                await asyncio.sleep(60)
+                try:
+                    await asyncio.sleep(CONFIG_RETRY_SECONDS)
+                except asyncio.CancelledError:
+                    break
 
     async def monitor_heating_log(self):
         """Log room and boiler temperatures to the HEATING_LOG Google Sheet every LOG_PERIOD minutes."""
         while self.is_running:
-            log_period_mins = float(get_setting("LOG_PERIOD", 0) or 0)
-            heating_log_id = get_setting("HEATING_LOG")
+            try:
+                log_period_mins = float(get_setting("LOG_PERIOD", 0) or 0)
+                heating_log_id = get_setting("HEATING_LOG")
+                if log_period_mins > 0 and heating_log_id:
+                    creds_setting = get_setting("GOOGLE_CREDENTIALS_PATH")
+                    creds_file = (
+                        str(CONFIG_DIR / creds_setting)
+                        if creds_setting
+                        else str(GOOGLE_CREDENTIALS_DEFAULT)
+                    )
+                    tab = get_setting("HEATING_LOG_TAB", "Sheet1")
+                self._clear_failure("Configuration")
+            except Exception as ex:
+                await self._report_failure(
+                    "Configuration",
+                    "⚠️ Heating-log settings are invalid. Check settings.json and application logs.",
+                    ex,
+                )
+                try:
+                    await asyncio.sleep(CONFIG_RETRY_SECONDS)
+                except asyncio.CancelledError:
+                    break
+                continue
+
             if log_period_mins <= 0 or not heating_log_id:
                 await asyncio.sleep(3600)
                 continue
-
-            creds_setting = get_setting("GOOGLE_CREDENTIALS_PATH")
-            creds_file = (
-                str(CONFIG_DIR / creds_setting)
-                if creds_setting
-                else str(GOOGLE_CREDENTIALS_DEFAULT)
-            )
-            tab = get_setting("HEATING_LOG_TAB", "Sheet1")
 
             room_data = None
             boiler_temp = None

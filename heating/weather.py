@@ -5,16 +5,17 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import httpx
 
+from heating.config import get_setting
+
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
-NG8_2AF_LAT = 52.9530
-NG8_2AF_LON = -1.2201
+LATITUDE, LONGITUDE = get_setting("LOCATION")
 LONDON_TZ = ZoneInfo("Europe/London")
 
 
 async def get_hourly_temps_next_week(
     start_time: datetime | None = None,
-    latitude: float = NG8_2AF_LAT,
-    longitude: float = NG8_2AF_LON,
+    latitude: float = LATITUDE,
+    longitude: float = LONGITUDE,
     hours: int = 168,
     client: httpx.AsyncClient | None = None,
 ) -> list[tuple[datetime, float]]:
@@ -58,5 +59,4 @@ async def get_hourly_temps_next_week(
         ts = datetime.fromisoformat(ts_str).replace(tzinfo=LONDON_TZ)
         if anchor <= ts < end_dt:
             results.append((ts, float(temp)))
-
     return results

@@ -4,7 +4,10 @@ from datetime import datetime
 from aioWiserHeatAPI.wiserhub import WiserAPI
 from aioWiserHeatAPI.helpers.temp import _WiserTemperatureFunctions as tf
 from aioWiserHeatAPI.const import TEMP_OFF
+import httpx
+
 from heating.config import get_setting, load_config
+from heating.weather import get_hourly_temps_next_week
 
 load_config()
 
@@ -27,12 +30,14 @@ class WiserController:
         await self.wiser.read_hub_data()
         print("Successfully connected and synced hub state.")
 
-    async def get_room(self, room_name="Lounge") -> dict:
+    async def get_room(self) -> dict:
         """Returns a dict of room mapped to timestamp, current_temp, and setpoint_temp."""
         if not self.wiser:
             raise ConnectionError("Not connected to Wiser Hub. Call connect() first.")
 
         await self.wiser.read_hub_data()
+
+        room_name = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
         room_dict = {}
         timestamp = datetime.now().isoformat()
 
@@ -48,7 +53,13 @@ class WiserController:
         setpoint_temp = raw_setpoint if raw_setpoint is not None and raw_setpoint >= 0 else "Off"
 
         calling_for_heat = getattr(room, "is_heating", False)
-        outside_temp = getattr(getattr(self.wiser, "system", None), "outside_temperature", None)
+        
+        try:
+            weather = await get_hourly_temps_next_week()
+            outside_temp = float(weather[0][1])
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+            print(f"Open-Meteo temperature unavailable: {exc}")
+            outside_temp = None
 
         room_dict = {
             "room": room_name,
@@ -177,10 +188,12 @@ class WiserController:
     
         return battery_status_list
 
-    async def boost_room(self, room_name: str, temp: float = 17.0, duration_minutes: int = 180):
+    async def boost_room(self, temp: float = 17.0, duration_minutes: int = 180):
         """
         Boosts a specific room to a target temperature for a set duration (in minutes).
         """
+        room_name = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
+        
         if not self.wiser:
             raise ConnectionError("Not connected to Wiser Hub. Call connect() first.")
 
@@ -190,7 +203,7 @@ class WiserController:
         if not room:
             raise ValueError(f"Room '{room_name}' not found on Wiser Hub.")
 
-        print(f"Boosting room '{room.name}' to {temp}°C for {duration_minutes} minutes...")
+        print(f"Boosting to {temp}°C for {duration_minutes} minutes...")
         
         # Wiser API native boost method takes temperature and duration in minutes
         try:
@@ -204,12 +217,12 @@ class WiserController:
             print(f"Error executing room boost: {ex}")
             raise
 
-    async def cancel_boost(self, room_name: str | None = None):
+    async def cancel_boost(self):
         """Cancels any active boost or manual override on a specified room, returning to Auto schedule."""
         if not self.wiser:
             raise ConnectionError("Not connected to Wiser Hub. Call connect() first.")
 
-        room_name = room_name or get_setting("DEFAULT_ROOM_NAME", "Lounge")
+        room_name = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
 
         await self.wiser.read_hub_data()
         room = next((r for r in self.wiser.rooms.all if r.name.lower() == room_name.lower()), None)
@@ -257,12 +270,12 @@ async def main():
     await controller.connect()
     
     # 1. Fetch rooms and thermal metrics
-    room = await controller.get_room("Lounge")
-    print("Room Status:", room)
+    #room = await controller.get_room("Lounge")
+    #print("Room Status:", room)
     
     # 2. Check device battery levels
-    batteries = await controller.get_device_battery()
-    print("Device Batteries:", batteries)
+    #batteries = await controller.get_device_battery()
+    #print("Device Batteries:", batteries)
     
     # # 3. Example schedule compilation test
     # friday_schedule = {

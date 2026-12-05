@@ -1,67 +1,51 @@
 {
     "bot_username": "ChurchHeatingBot",
     "chat_id": -5572583880,
-    "priority_commands": [],
     "standard_commands": [
         {
             "command": "/temp",
-            "description": "Request current room temperatures.",
-            "args": [{
-                "name": "room_name",
-                "type": "string",
-                "required": false,
-                "default": "Lounge",
-                "description": "The name of the room to boost"
-                }]
+            "description": "Request current temperatures.",
+            "args": [],
+            "examples":[]
         },
         {
             "command": "/battery",
-            "description": "Returns current battery charge info in sensors",
-            "args": []
+            "description": "Check battery status",
+            "args": [],
+            "examples":[]
         },
         {
             "command": "/boost",
-            "description": "Boost the heating for a specified room, temperature, and duration",
+            "description": "Boost heating to defaults (3hrs, 17deg) or specify duration and temperature",
             "args": [
-                {
-                "name": "room_name",
-                "type": "string",
-                "required": false,
-                "default": "Lounge",
-                "description": "The name of the room to boost"
-                },
                 {
                 "name": "temp",
                 "type": "float",
                 "required": false,
-                "default": 20.0,
+                "default": 17.0,
                 "description": "Target temperature in degrees Celsius"
                 },
                 {
                 "name": "duration_minutes",
                 "type": "integer",
                 "required": false,
-                "default": 120,
+                "default": 180,
                 "description": "Duration of the boost in minutes"
                 }
-            ]
+            ],
+            "examples":["Use defaults 180mins, 17deg:\n /boost\n", "Default temp 17.0 specify time in mins:\n /boost 120\n","Specify time and temp:\n /boost 120 20.0\n"]
             },
             {
             "command": "/cancel",
             "description": "Stops a boost",
-            "args": []
+            "args": [],
+            "examples":[]
         },
 
         {
             "command": "/test",
             "description": "Runs a test to check the heating is working",
-            "args": [{
-                "name": "room_name",
-                "type": "string",
-                "required": false,
-                "default": "Lounge",
-                "description": "The name of the room to boost"
-                },
+            "args": [
                 {
                 "name": "temp",
                 "type": "float",
@@ -75,7 +59,8 @@
                 "required": false,
                 "default": 60,
                 "description": "Duration of the boost in minutes"
-                }]
+                }],
+            "examples":[]
         }
     ]
 }

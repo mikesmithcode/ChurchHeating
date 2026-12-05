@@ -89,21 +89,7 @@ def download_schedule(
     return out_csv
 
 
-def append_heating_log(
-    credentials_path: str,
-    spreadsheet_id: str,
-    row: list,
-    tab: str = "Sheet1",
-) -> None:
-    """Append a single telemetry row to the heating log Google Sheet."""
-    svc = _client(credentials_path)
-    svc.spreadsheets().values().append(
-        spreadsheetId=spreadsheet_id,
-        range=f"{tab}!A:F",
-        valueInputOption="USER_ENTERED",
-        insertDataOption="INSERT_ROWS",
-        body={"values": [row]},
-    ).execute()
+
 
 
 def download_preheat(
@@ -123,22 +109,6 @@ def download_preheat(
             raise
     return out_csv
 
-
-def append_heating_log(
-    credentials_path: str,
-    spreadsheet_id: str,
-    row: list,
-    tab: str = "Sheet1",
-) -> None:
-    """Append a single telemetry row to the heating log Google Sheet."""
-    svc = _client(credentials_path)
-    svc.spreadsheets().values().append(
-        spreadsheetId=spreadsheet_id,
-        range=f"{tab}!A:F",
-        valueInputOption="USER_ENTERED",
-        insertDataOption="INSERT_ROWS",
-        body={"values": [row]},
-    ).execute()
 
 
 if __name__ == "__main__":

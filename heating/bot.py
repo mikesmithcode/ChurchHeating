@@ -43,7 +43,6 @@ class CommsBot:
     def _load_config(self) -> dict:
         """Loads JSON config and maps properties into structured instance attributes."""
         self.bot_username: Optional[str] = None
-        self.priority_cmds: Dict[str, Dict[str, Any]] = {}
         self.standard_cmds: Dict[str, Dict[str, Any]] = {}
 
         try:
@@ -52,14 +51,6 @@ class CommsBot:
                 
                 self.bot_username = data.get("bot_username")
                 self.chat_id: Optional[int] = data.get("chat_id")
-                
-                for item in data.get("priority_commands", []):
-                    cmd = item.get("command")
-                    if cmd:
-                        self.priority_cmds[cmd] = {
-                            "description": item.get("description", ""),
-                            "args": item.get("args", [])
-                        }
                 
                 for item in data.get("standard_commands", []):
                     cmd = item.get("command")
@@ -93,7 +84,7 @@ class CommsBot:
 
     def _generate_help_text(self, command_query: Optional[str] = None) -> str:
         """Generates formatted help messages for all commands or a specific command."""
-        all_cmds = {**self.standard_cmds, **self.priority_cmds}
+        all_cmds = {**self.standard_cmds}
 
         if command_query:
             if not command_query.startswith("/"):
@@ -105,30 +96,31 @@ class CommsBot:
                 help_msg += f"• **Description:** {cmd_info['description']}\n\n"
                 
                 args = cmd_info.get("args", [])
+                examples = cmd_info.get("examples", [])
+
                 if args:
                     help_msg += "• **Arguments:**\n"
                     for arg in args:
                         req_str = "required" if arg.get("required") else "optional"
                         help_msg += f"  - `{arg.get('name')}` ({arg.get('type')}, {req_str}): {arg.get('description')}\n"
-                else:
-                    help_msg += "• **Arguments:** None\n"
+
+                if examples:
+                    help_msg += "• **Examples:**\n"
+                    for example in examples:
+                        help_msg += example
+
                 return help_msg
             else:
                 general_help = self._generate_help_text(None)
                 return f"❌ Command `{command_query}` does not exist.\n\n" + general_help
 
-        help_msg = "🤖 **Available Bot Commands:**\nUse `/help <command>` for detailed info on a specific command.\n\n"
+        help_msg = "🤖 **Available Commands:**\n\nUse `/help <command>` for info on a specific command, e.g. `/help test`.\n\n"
         
         if self.standard_cmds:
             help_msg += "**Standard Commands:**\n"
             for cmd, info in self.standard_cmds.items():
                 help_msg += f"• `{cmd}` - {info['description']}\n"
             help_msg += "\n"
-
-        if self.priority_cmds:
-            help_msg += "**Priority / Interrupt Commands:**\n"
-            for cmd, info in self.priority_cmds.items():
-                help_msg += f"• `{cmd}` - {info['description']}\n"
 
         return help_msg
 
@@ -179,23 +171,15 @@ class CommsBot:
             asyncio.create_task(self.send_msg(help_response))
             return
 
-        is_priority = any(stripped_text.lower().startswith(cmd) for cmd in self.priority_cmds)
-
         message_packet = {
             "chat_id": chat_id,
             "user_id": user.id if user else None,
             "username": user.username or user.first_name if user else "Unknown",
             "text": stripped_text,
             "chat_type": chat_type,
-            "is_priority": is_priority
         }
 
-        if is_priority:
-            if self.active_agent_task and not self.active_agent_task.done():
-                self.active_agent_task.cancel()
-            await self.message_queue.put(message_packet)
-        else:
-            await self.message_queue.put(message_packet)
+        await self.message_queue.put(message_packet)
 
     async def start(self):
         await self.app.initialize()
@@ -206,7 +190,7 @@ class CommsBot:
         if self.chat_id is not None:
             try:
                 print(f"🔄 Testing connection to saved chat ID ({self.chat_id})...")
-                await self.app.bot.send_message(chat_id=self.chat_id, text=f"{self.bot_username} connected and waiting...")
+                await self.app.bot.send_message(chat_id=self.chat_id, text=f"✅ SLHeating monitor active...")
                 print("✅ Connection test successful.")
             except Exception as e:
                 print(f"⚠️ Connection test failed ({e}). Resetting chat_id.")
