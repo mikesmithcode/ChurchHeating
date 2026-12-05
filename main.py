@@ -1,5 +1,6 @@
 import asyncio
 from datetime import timedelta
+from aioWiserHeatAPI.exceptions import WiserHubConnectionError
 from heating.bot import CommsBot
 from heating.config import CONFIG_DIR, GOOGLE_CREDENTIALS_DEFAULT, get_setting, load_config
 from heating.date_and_time import now_local
@@ -11,6 +12,7 @@ load_config()
 
 CONFIG_RETRY_SECONDS = 60
 BATTERY_RETRY_SECONDS = 300
+WISER_RECONNECT_SECONDS = 300
 
 
 class AutomationController:
@@ -23,12 +25,16 @@ class AutomationController:
         self.is_running = False
         self._active_task = None
         self._boiler_check_task: asyncio.Task | None = None
+        self._wiser_reconnect_task: asyncio.Task | None = None
         self._reported_failures: set[str] = set()
 
     async def _report_failure(
         self, service: str, message: str, error: Exception
     ) -> None:
         print(f"⚠️ {service} request failed: {error}")
+        if service.startswith("Wiser") and self._is_wiser_connection_error(error):
+            self._start_wiser_reconnect()
+
         if service in self._reported_failures:
             return
 
@@ -43,21 +49,84 @@ class AutomationController:
 
     def _clear_failure(self, service: str) -> None:
         self._reported_failures.discard(service)
+        if service == "Wiser":
+            task = self._wiser_reconnect_task
+            if task is not None and task is not asyncio.current_task():
+                if not task.done():
+                    task.cancel()
+                self._wiser_reconnect_task = None
+
+    async def _clear_wiser_failure(self) -> None:
+        task = self._wiser_reconnect_task
+        was_reconnecting = task is not None and not task.done()
+        self._clear_failure("Wiser")
+        if was_reconnecting:
+            try:
+                await self.bot.send_msg("✅ Wiser Hub connection restored.")
+            except Exception as ex:
+                print(f"⚠️ Failed to notify Telegram that Wiser recovered: {ex}")
+
+    @staticmethod
+    def _is_wiser_connection_error(error: Exception) -> bool:
+        return isinstance(
+            error,
+            (WiserHubConnectionError, ConnectionError, TimeoutError, OSError),
+        )
+
+    def _start_wiser_reconnect(self) -> None:
+        if not self.is_running:
+            return
+        if (
+            self._wiser_reconnect_task is None
+            or self._wiser_reconnect_task.done()
+        ):
+            self._wiser_reconnect_task = asyncio.create_task(
+                self._reconnect_wiser()
+            )
+
+    async def _reconnect_wiser(self) -> None:
+        while self.is_running:
+            await asyncio.sleep(WISER_RECONNECT_SECONDS)
+            if not self.is_running:
+                return
+
+            try:
+                await self.heating.connect()
+            except asyncio.CancelledError:
+                raise
+            except Exception as ex:
+                print(f"⚠️ Wiser reconnection attempt failed: {ex}")
+                if not self._is_wiser_connection_error(ex):
+                    return
+                continue
+
+            print("✅ Wiser Hub connection restored.")
+            await self._clear_wiser_failure()
+            return
 
     async def initialize(self):
         """Connects to the Wiser Hub and starts the Telegram bot listener."""
         print("Initializing Automation Controller...")
         
         # Connect to Wiser Hub first
+        connection_error = None
         try:
             await self.heating.connect()
         except Exception as ex:
+            if not self._is_wiser_connection_error(ex):
+                raise
+            connection_error = ex
             print(f"⚠️ Wiser connection failed during startup: {ex}")
-            raise
         
         # Start the Telegram Bot (performs handshake & polling)
         await self.bot.start()
         self.is_running = True
+        if connection_error is not None:
+            await self._report_failure(
+                "Wiser",
+                "⚠️ Could not connect to Wiser Hub. Retrying every five minutes.",
+                connection_error,
+            )
         print("🤖 SLHeating monitor active...")
 
     async def handle_telegram_messages(self):
@@ -83,7 +152,7 @@ class AutomationController:
                         )
                         continue
 
-                    self._clear_failure("Wiser")
+                    await self._clear_wiser_failure()
                     heating_status = "Yes 🔥" if room_data["calling_for_heat"] else "No ❄️"
                     response_text = (
                         "Summary of Temperatures ({timestamp}):\n\n"
@@ -105,7 +174,7 @@ class AutomationController:
                         )
                         continue
 
-                    self._clear_failure("Wiser")
+                    await self._clear_wiser_failure()
                     if not battery_list:
                         await self.bot.send_msg("🔋 No battery devices found.")
                     else:
@@ -157,7 +226,7 @@ class AutomationController:
                         )
                         continue
 
-                    self._clear_failure("Wiser")
+                    await self._clear_wiser_failure()
                     await self.bot.send_msg(f"🔥 Boosted Temperature to {temp}°C for {duration} mins.")
 
                 elif text.startswith("/cancel"):
@@ -179,7 +248,7 @@ class AutomationController:
                         )
                         continue
 
-                    self._clear_failure("Wiser")
+                    await self._clear_wiser_failure()
                     await self.bot.send_msg(f"🛑 Cancelled boost. Reverted to Auto schedule.")
 
                 elif text.startswith("/test"):
@@ -207,7 +276,7 @@ class AutomationController:
                                 )
                                 return
 
-                            self._clear_failure("Wiser")
+                            await self._clear_wiser_failure()
                             self._start_boiler_check()
                             if self._boiler_check_task is not None:
                                 await self._boiler_check_task
@@ -281,7 +350,7 @@ class AutomationController:
                     ValueError("Wiser returned no room temperature."),
                 )
                 continue
-            self._clear_failure("Wiser")
+            await self._clear_wiser_failure()
 
             try:
                 boiler_temp = await asyncio.to_thread(self.thermometer.read)
@@ -345,7 +414,7 @@ class AutomationController:
                     self._start_boiler_check()
 
                 was_setpoint_active = is_setpoint_active
-                self._clear_failure("Wiser")
+                await self._clear_wiser_failure()
             except asyncio.CancelledError:
                 break
             except Exception as ex:
@@ -390,7 +459,7 @@ class AutomationController:
                 continue
 
             retry_pending = False
-            self._clear_failure("Wiser")
+            await self._clear_wiser_failure()
             for dev in battery_list:
                 pct = dev.get("battery_percentage")
                 if pct is not None and pct < threshold:
@@ -504,7 +573,7 @@ class AutomationController:
             boiler_temp = None
             try:
                 room_data = await self.heating.get_room()
-                self._clear_failure("Wiser")
+                await self._clear_wiser_failure()
             except asyncio.CancelledError:
                 break
             except Exception as ex:
@@ -572,6 +641,14 @@ class AutomationController:
             print("\nShutting down controller gracefully...")
         finally:
             self.is_running = False
+            if (
+                self._wiser_reconnect_task is not None
+                and not self._wiser_reconnect_task.done()
+            ):
+                self._wiser_reconnect_task.cancel()
+                await asyncio.gather(
+                    self._wiser_reconnect_task, return_exceptions=True
+                )
             await self.bot.stop()
             print("👋 Controller stopped.")
 

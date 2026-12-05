@@ -13,6 +13,10 @@ from main import AutomationController
 class FakeBot:
     def __init__(self) -> None:
         self.messages: list[str] = []
+        self.started = False
+
+    async def start(self) -> None:
+        self.started = True
 
     async def send_msg(self, message: str) -> None:
         self.messages.append(message)
@@ -28,6 +32,22 @@ class FakeHeating:
         if self.fail_first_battery_check and self.battery_checks == 1:
             raise ConnectionError("heating system unavailable")
         return []
+
+
+class ReconnectingHeating(FakeHeating):
+    def __init__(self) -> None:
+        super().__init__()
+        self.connection_attempts = 0
+
+    async def connect(self) -> None:
+        self.connection_attempts += 1
+        if self.connection_attempts == 1:
+            raise ConnectionError("hub unavailable")
+
+
+class UnavailableHeating(FakeHeating):
+    async def connect(self) -> None:
+        raise ConnectionError("hub unavailable")
 
 
 class SetpointHeating:
@@ -51,6 +71,54 @@ class MonitorResilienceTests(unittest.IsolatedAsyncioTestCase):
             controller = AutomationController()
         controller.is_running = True
         return controller, bot
+
+    async def test_initial_wiser_failure_does_not_prevent_bot_startup(self) -> None:
+        controller, bot = self._controller(UnavailableHeating())
+        controller.is_running = False
+
+        with patch("builtins.print"):
+            await controller.initialize()
+
+        self.assertTrue(bot.started)
+        self.assertTrue(controller.is_running)
+        self.assertTrue(
+            any("Retrying every five minutes" in message for message in bot.messages)
+        )
+        self.assertIsNotNone(controller._wiser_reconnect_task)
+
+        controller.is_running = False
+        controller._wiser_reconnect_task.cancel()
+        await asyncio.gather(
+            controller._wiser_reconnect_task, return_exceptions=True
+        )
+
+    async def test_wiser_reconnect_retries_after_five_minutes_and_notifies_recovery(
+        self,
+    ) -> None:
+        heating = ReconnectingHeating()
+        controller, bot = self._controller(heating)
+        reconnect_delays: list[float] = []
+
+        async def sleep(delay: float) -> None:
+            reconnect_delays.append(delay)
+
+        with (
+            patch("builtins.print"),
+            patch("main.asyncio.sleep", new=sleep),
+        ):
+            await controller._report_failure(
+                "Wiser",
+                "⚠️ Could not check the room setpoint.",
+                ConnectionError("hub unavailable"),
+            )
+            reconnect_task = controller._wiser_reconnect_task
+            self.assertIsNotNone(reconnect_task)
+            await reconnect_task
+
+        self.assertEqual(heating.connection_attempts, 2)
+        self.assertEqual(reconnect_delays, [300, 300])
+        self.assertTrue(any("connection restored" in m for m in bot.messages))
+        self.assertNotIn("Wiser", controller._reported_failures)
 
     async def test_setpoint_monitor_triggers_only_on_off_to_numeric_transition(
         self,
@@ -172,7 +240,7 @@ class MonitorResilienceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(heating.battery_checks, 2)
         self.assertIn(300, delays)
-        self.assertEqual(len(bot.messages), 1)
+        self.assertTrue(any("connection restored" in m for m in bot.messages))
 
 
 if __name__ == "__main__":
