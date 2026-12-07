@@ -7,7 +7,7 @@ from aioWiserHeatAPI.const import TEMP_OFF
 import httpx
 
 from heating.config import get_setting, load_config
-from heating.weather import get_hourly_temps_next_week
+from heating.weather import get_current_weather
 
 load_config()
 
@@ -55,11 +55,15 @@ class WiserController:
         calling_for_heat = getattr(room, "is_heating", False)
         
         try:
-            weather = await get_hourly_temps_next_week()
-            outside_temp = float(weather[0][1])
+            weather = await get_current_weather()
+            outside_temp = weather["temperature_2m"]
+            rainfall_mm = weather["precipitation"]
+            wind_speed_kmh = weather["wind_speed_10m"]
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-            print(f"Open-Meteo temperature unavailable: {exc}")
+            print(f"Open-Meteo weather unavailable: {exc}")
             outside_temp = None
+            rainfall_mm = None
+            wind_speed_kmh = None
 
         room_dict = {
             "room": room_name,
@@ -68,6 +72,8 @@ class WiserController:
             "setpoint_temp": setpoint_temp,
             "calling_for_heat": calling_for_heat,
             "outside_temp": outside_temp,
+            "rainfall_mm": rainfall_mm,
+            "wind_speed_kmh": wind_speed_kmh,
         }
 
         return room_dict

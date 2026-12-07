@@ -4,7 +4,7 @@ from aioWiserHeatAPI.exceptions import WiserHubConnectionError
 from heating.bot import CommsBot
 from heating.config import CONFIG_DIR, GOOGLE_CREDENTIALS_DEFAULT, get_setting, load_config
 from heating.date_and_time import now_local
-from heating.logging import append_heating_log
+from heating.logging import HeatCallTracker, append_heating_log
 from heating.wiser import WiserController  # Assuming your Wiser code is in wiser.py
 from heating.temperature import BoilerTemp
 
@@ -27,6 +27,7 @@ class AutomationController:
         self._boiler_check_task: asyncio.Task | None = None
         self._wiser_reconnect_task: asyncio.Task | None = None
         self._reported_failures: set[str] = set()
+        self._heat_call_tracker = HeatCallTracker()
 
     async def _report_failure(
         self, service: str, message: str, error: Exception
@@ -405,6 +406,10 @@ class AutomationController:
         while self.is_running:
             try:
                 room_data = await self.heating.get_room()
+                calling_for_heat = room_data.get("calling_for_heat")
+                if isinstance(calling_for_heat, bool):
+                    self._heat_call_tracker.record_sample(calling_for_heat)
+
                 is_setpoint_active = isinstance(
                     room_data.get("setpoint_temp"), (int, float)
                 )
@@ -597,6 +602,11 @@ class AutomationController:
                     )
 
             if room_data is not None and boiler_temp is not None:
+                calling_for_heat = room_data.get("calling_for_heat")
+                if isinstance(calling_for_heat, bool):
+                    self._heat_call_tracker.record_sample(calling_for_heat)
+
+                heat_call_snapshot = self._heat_call_tracker.snapshot()
                 row = [
                     room_data.get("timestamp"),
                     room_data.get("current_temp"),
@@ -604,11 +614,15 @@ class AutomationController:
                     room_data.get("calling_for_heat"),
                     room_data.get("outside_temp"),
                     boiler_temp,
+                    self._heat_call_tracker.fraction(heat_call_snapshot),
+                    room_data.get("rainfall_mm"),
+                    room_data.get("wind_speed_kmh"),
                 ]
                 try:
                     await asyncio.to_thread(
                         append_heating_log, creds_file, heating_log_id, row, tab
                     )
+                    self._heat_call_tracker.discard(heat_call_snapshot)
                     self._clear_failure("Google Sheets")
                 except asyncio.CancelledError:
                     break
