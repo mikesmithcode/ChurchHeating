@@ -41,7 +41,7 @@ class AutomationController:
 
         self._reported_failures.add(service)
         try:
-            await self.bot.send_msg(message)
+            await self.bot.send_msg(f"🔧 Technical Issue: {message}")
         except Exception as notification_error:
             print(
                 f"⚠️ Failed to notify Telegram about {service} failure: "
@@ -328,6 +328,8 @@ class AutomationController:
         delay_seconds = get_setting("TRIGGER_DELAY_SECONDS", 180)
         threshold = get_setting("TRIGGER_THRESHOLD", 5.0)
         max_attempts = get_setting("TRIGGER_MAX_ATTEMPTS", 3)
+        last_room_data = None
+        last_boiler_temp = None
         
         for attempt in range(1, max_attempts + 1):
             # Wait for the warm-up/polling interval
@@ -338,7 +340,7 @@ class AutomationController:
             except Exception as ex:
                 await self._report_failure(
                     "Wiser",
-                    "⚠️ The boiler check could not read room data. Check the heating system and application logs.",
+                    "⚠️ The boiler check could not read room data. ",
                     ex,
                 )
                 continue
@@ -358,14 +360,17 @@ class AutomationController:
             except Exception as ex:
                 await self._report_failure(
                     "Thermometer",
-                    "⚠️ Could not read the boiler thermometer. Check the sensor and application logs.",
+                    "⚠️ Could not read the boiler thermometer. ",
                     ex,
                 )
                 continue
             self._clear_failure("Thermometer")
+            last_room_data = room_data
+            last_boiler_temp = boiler_temp
 
             is_working = (boiler_temp - room_temp) > threshold
             if is_working:
+                await self._append_log_row(room_data, boiler_temp, test_result="Success")
                 try:
                     await self.bot.send_msg(
                         f"✅ **Boiler Status: WORKING** \n(Attempt {attempt}/{max_attempts})\n\n"
@@ -375,12 +380,14 @@ class AutomationController:
                 except Exception as ex:
                     await self._report_failure(
                         "Telegram",
-                        "⚠️ Telegram could not send the boiler-check result. Check the application logs.",
+                        "⚠️ Telegram could not send the boiler-check result.",
                         ex,
                     )
                 return True
 
         # If the loop completes without ever returning True, all attempts failed
+        if last_room_data is not None and last_boiler_temp is not None:
+            await self._append_log_row(last_room_data, last_boiler_temp, test_result="Fail")
         try:
             await self.bot.send_msg(
                 f"❌ **Boiler Status: Not Working** \n\n Could not confirm heat after {max_attempts} attempts"
@@ -388,7 +395,7 @@ class AutomationController:
         except Exception as ex:
             await self._report_failure(
                 "Telegram",
-                "⚠️ Telegram could not send the boiler-check failure result. Check the application logs.",
+                "⚠️ Telegram could not send the boiler-check failure result. ",
                 ex,
             )
         return False
@@ -425,7 +432,7 @@ class AutomationController:
             except Exception as ex:
                 await self._report_failure(
                     "Wiser",
-                    "⚠️ Could not check the room setpoint. Check the heating system.",
+                    "⚠️ Could not check the room setpoint. ",
                     ex,
                 )
 
@@ -453,7 +460,7 @@ class AutomationController:
             except Exception as ex:
                 await self._report_failure(
                     "Wiser",
-                    "⚠️ Could not check device batteries. Check the heating system and application logs.",
+                    "⚠️ Could not check device batteries.",
                     ex,
                 )
                 retry_pending = True
@@ -535,13 +542,64 @@ class AutomationController:
             except Exception as ex:
                 await self._report_failure(
                     "Configuration",
-                    "⚠️ The scheduled boiler test could not run. Check the schedule settings and application logs.",
+                    "⚠️ The scheduled boiler test could not run. ",
                     ex,
                 )
                 try:
                     await asyncio.sleep(CONFIG_RETRY_SECONDS)
                 except asyncio.CancelledError:
                     break
+
+    async def _append_log_row(
+        self,
+        room_data: dict,
+        boiler_temp: float,
+        test_result: str | None = None,
+    ) -> None:
+        """Build a telemetry row and append it to the HEATING_LOG Google Sheet."""
+        heating_log_id = get_setting("HEATING_LOG")
+        if not heating_log_id:
+            return
+
+        creds_setting = get_setting("GOOGLE_CREDENTIALS_PATH")
+        creds_file = (
+            str(CONFIG_DIR / creds_setting)
+            if creds_setting
+            else str(GOOGLE_CREDENTIALS_DEFAULT)
+        )
+        tab = get_setting("HEATING_LOG_TAB", "log_data")
+
+        calling_for_heat = room_data.get("calling_for_heat")
+        if isinstance(calling_for_heat, bool):
+            self._heat_call_tracker.record_sample(calling_for_heat)
+
+        heat_call_snapshot = self._heat_call_tracker.snapshot()
+        row = [
+            room_data.get("timestamp"),
+            room_data.get("current_temp"),
+            room_data.get("setpoint_temp"),
+            room_data.get("calling_for_heat"),
+            room_data.get("outside_temp"),
+            boiler_temp,
+            self._heat_call_tracker.fraction(heat_call_snapshot),
+            room_data.get("rainfall_mm"),
+            room_data.get("wind_speed_kmh"),
+            test_result,
+        ]
+        try:
+            await asyncio.to_thread(
+                append_heating_log, creds_file, heating_log_id, row, tab
+            )
+            self._heat_call_tracker.discard(heat_call_snapshot)
+            self._clear_failure("Google Sheets")
+        except asyncio.CancelledError:
+            raise
+        except Exception as ex:
+            await self._report_failure(
+                "Google Sheets",
+                "⚠️ Could not write the heating log to Google Sheets.",
+                ex,
+            )
 
     async def monitor_heating_log(self):
         """Log room and boiler temperatures to the HEATING_LOG Google Sheet every LOG_PERIOD minutes."""
@@ -602,36 +660,7 @@ class AutomationController:
                     )
 
             if room_data is not None and boiler_temp is not None:
-                calling_for_heat = room_data.get("calling_for_heat")
-                if isinstance(calling_for_heat, bool):
-                    self._heat_call_tracker.record_sample(calling_for_heat)
-
-                heat_call_snapshot = self._heat_call_tracker.snapshot()
-                row = [
-                    room_data.get("timestamp"),
-                    room_data.get("current_temp"),
-                    room_data.get("setpoint_temp"),
-                    room_data.get("calling_for_heat"),
-                    room_data.get("outside_temp"),
-                    boiler_temp,
-                    self._heat_call_tracker.fraction(heat_call_snapshot),
-                    room_data.get("rainfall_mm"),
-                    room_data.get("wind_speed_kmh"),
-                ]
-                try:
-                    await asyncio.to_thread(
-                        append_heating_log, creds_file, heating_log_id, row, tab
-                    )
-                    self._heat_call_tracker.discard(heat_call_snapshot)
-                    self._clear_failure("Google Sheets")
-                except asyncio.CancelledError:
-                    break
-                except Exception as ex:
-                    await self._report_failure(
-                        "Google Sheets",
-                        "⚠️ Could not write the heating log to Google Sheets.",
-                        ex,
-                    )
+                await self._append_log_row(room_data, boiler_temp, test_result=None)
 
             await asyncio.sleep(log_period_mins * 60)
 

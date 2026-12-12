@@ -56,13 +56,13 @@ def append_heating_log(
     credentials_path: str,
     spreadsheet_id: str,
     row: list,
-    tab: str = "Sheet1",
+    tab: str = "log_data",
 ) -> None:
     """Append a single telemetry row to the heating log Google Sheet."""
     svc = _client(credentials_path)
     svc.spreadsheets().values().append(
         spreadsheetId=spreadsheet_id,
-        range=f"{tab}!A:I",
+        range=f"{tab}!A:J",
         valueInputOption="USER_ENTERED",
         insertDataOption="INSERT_ROWS",
         body={"values": [row]},
