@@ -130,6 +130,59 @@ class AutomationController:
             )
         print("🤖 SLHeating monitor active...")
 
+    @staticmethod
+    def _format_schedule(schedule: dict) -> str:
+        """Format weekly schedule dict starting from today, omitting Off periods and empty days."""
+        days = [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+        ]
+        day_labels = {
+            "monday": "Mon",
+            "tuesday": "Tue",
+            "wednesday": "Wed",
+            "thursday": "Thu",
+            "friday": "Fri",
+            "saturday": "Sat",
+            "sunday": "Sun",
+        }
+        today_idx = now_local().weekday()
+        sections: list[str] = []
+
+        for offset in range(7):
+            day = days[(today_idx + offset) % 7]
+            day_slots = schedule.get(day) or {}
+            lines: list[str] = []
+
+            for start_hhmm in sorted(day_slots.keys()):
+                entry = day_slots[start_hhmm]
+                temp = entry.get("temp")
+                if temp is None or str(temp).lower() == "off":
+                    continue
+
+                finish_hhmm = entry.get("finish", start_hhmm)
+                finish_day = entry.get("finish_day", day)
+                temp_val = float(temp)
+                temp_str = f"{int(temp_val)}" if temp_val.is_integer() else f"{temp_val:.1f}"
+
+                if finish_day and finish_day != day:
+                    finish_label = day_labels.get(finish_day, finish_day.capitalize())
+                    lines.append(f"- {start_hhmm}-{finish_hhmm} ({finish_label}), {temp_str}°C")
+                else:
+                    lines.append(f"- {start_hhmm}-{finish_hhmm}, {temp_str}°C")
+
+            if lines:
+                sections.append(f"{day_labels[day]}:\n" + "\n".join(lines))
+
+        if not sections:
+            return "No heating is currently scheduled."
+        return "\n\n".join(sections)
+
     async def handle_telegram_messages(self):
         """Continuous background loop processing incoming Telegram commands."""
         while self.is_running:
@@ -163,6 +216,19 @@ class AutomationController:
                         f"• Outside Temp: {room_data['outside_temp']}"
                     )
                     await self.bot.send_msg(response_text)
+                elif text.startswith("/schedule"):
+                    try:
+                        schedule = await self.heating.get_schedule()
+                    except Exception as ex:
+                        await self._report_failure(
+                            "Wiser",
+                            "⚠️ Could not retrieve schedule. Check the heating system and application logs.",
+                            ex,
+                        )
+                        continue
+
+                    await self._clear_wiser_failure()
+                    await self.bot.send_msg(self._format_schedule(schedule))
 
                 elif text.startswith("/battery"):
                     try:

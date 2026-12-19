@@ -78,6 +78,90 @@ class WiserController:
 
         return room_dict
 
+    async def get_schedule(self) -> dict:
+        """
+        Return the default room's full weekly schedule keyed by lowercase day name.
+        Each day maps start time ('HH:MM') to {'finish': 'HH:MM', 'finish_day': str, 'temp': float | 'Off'}.
+        All transitions (including 'Off') are kept.
+        """
+        if not self.wiser:
+            raise ConnectionError("Not connected to Wiser Hub. Call connect() first.")
+
+        await self.wiser.read_hub_data()
+
+        room_name = get_setting("DEFAULT_ROOM_NAME", "MainChurch")
+        room = self.wiser.rooms.get_by_name(room_name)
+        if not room:
+            raise ValueError(f"Room '{room_name}' not found on Wiser Hub.")
+        if not room.schedule:
+            raise ValueError(f"Room '{room_name}' does not have an associated schedule.")
+
+        days = [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+        ]
+        schedule_data = getattr(room.schedule, "_schedule_data", None)
+        if not isinstance(schedule_data, dict):
+            schedule_data = {}
+
+        def _parse_hhmm(raw_time) -> str:
+            text = str(raw_time).strip().replace(":", "")
+            digits = text.zfill(4)
+            return f"{digits[:2]}:{digits[2:]}"
+
+        def _parse_temp(raw_temp) -> float | str:
+            if raw_temp is None or str(raw_temp).strip().lower() == "off":
+                return "Off"
+            val = float(raw_temp)
+            # Wiser raw values are tenths of degrees C (e.g. 170 -> 17.0, -200 -> Off)
+            if val <= -200:
+                return "Off"
+            if abs(val) > 40:
+                temp_c = tf._from_wiser_temp(int(val))
+            else:
+                temp_c = val
+            if temp_c is None or temp_c <= -20:
+                return "Off"
+            return round(float(temp_c), 1)
+
+        weekly: dict[str, dict] = {day: {} for day in days}
+        transitions: list[tuple[int, str, str, float | str]] = []
+
+        for day_idx, day in enumerate(days):
+            day_data = schedule_data.get(day.capitalize()) or schedule_data.get(day) or {}
+            day_entries: list[tuple[str, float | str]] = []
+
+            if isinstance(day_data, dict) and "SetPoints" in day_data:
+                for sp in day_data.get("SetPoints") or []:
+                    if isinstance(sp, dict) and "Time" in sp:
+                        day_entries.append((_parse_hhmm(sp["Time"]), _parse_temp(sp.get("DegreesC"))))
+            elif isinstance(day_data, dict) and "Time" in day_data and "DegreesC" in day_data:
+                for raw_t, raw_c in zip(day_data["Time"], day_data["DegreesC"]):
+                    day_entries.append((_parse_hhmm(raw_t), _parse_temp(raw_c)))
+
+            day_entries.sort(key=lambda item: item[0])
+            for start_hhmm, temp in day_entries:
+                transitions.append((day_idx, day, start_hhmm, temp))
+
+        total = len(transitions)
+        for i, (_, day, start_hhmm, temp) in enumerate(transitions):
+            if total > 1:
+                _, next_day, next_hhmm, _ = transitions[(i + 1) % total]
+            else:
+                next_day, next_hhmm = day, start_hhmm
+            weekly[day][start_hhmm] = {
+                "finish": next_hhmm,
+                "finish_day": next_day,
+                "temp": temp,
+            }
+
+        return weekly
+
     async def set_room_schedule(self, room_name: str, day_of_week: str, daily_timetable: dict):
         """
         Sets a native schedule timetable for a specified room on a given day 
