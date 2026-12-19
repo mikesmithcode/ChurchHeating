@@ -7,6 +7,7 @@ from telegram import Update
 from telegram.ext import ApplicationBuilder, ContextTypes, MessageHandler, filters
 from telegram.request import HTTPXRequest
 from telegram.ext import ApplicationBuilder
+import ssl
 
 
 
@@ -14,18 +15,24 @@ class CommsBot:
     def __init__(self, config_path="bot.json"):
         load_dotenv()
         BOT_TOKEN = os.getenv("TELEGRAM_API_KEY") or ""
+
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+        
         # Inside your CommsBot __init__ or start method where ApplicationBuilder is called:
         request_config = HTTPXRequest(
             connect_timeout=30.0,
             read_timeout=30.0,
             write_timeout=30.0,
             pool_timeout=30.0,
+            httpx_kwargs={"verify": ssl_ctx},
         )
 
         self.app = (
             ApplicationBuilder()
             .token(BOT_TOKEN)
             .request(request_config)
+            .get_updates_request(request_config)
             .build()
         )
         
