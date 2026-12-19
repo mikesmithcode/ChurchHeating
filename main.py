@@ -229,7 +229,7 @@ class AutomationController:
                     await self._clear_wiser_failure()
                     heating_status = "Yes 🔥" if room_data["calling_for_heat"] else "No ❄️"
                     response_text = (
-                        "Summary of Temperatures ({timestamp}):\n\n"
+                        "Summary of Temperatures:\n\n"
                         f"• Current Temp: {room_data['current_temp']}°C\n"
                         f"• Setpoint Temp: {room_data['setpoint_temp']}\n"
                         f"• Calling for Heat: {heating_status}\n"
