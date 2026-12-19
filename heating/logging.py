@@ -1,5 +1,7 @@
 import time
-
+import ssl
+import httplib2
+from google_auth_httplib2 import AuthorizedHttp
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
@@ -50,7 +52,18 @@ def _client(credentials_path: str):
     creds = service_account.Credentials.from_service_account_file(
         credentials_path, scopes=SCOPES
     )
-    return build("sheets", "v4", credentials=creds, cache_discovery=False)
+    http = httplib2.Http(
+        ca_certs=None,
+        disable_ssl_certificate_validation=False,
+        tls_maximum_version=ssl.TLSVersion.TLSv1_2,
+    )
+    authed_http = AuthorizedHttp(creds, http=http)
+    return build(
+        "sheets",
+        "v4",
+        http=authed_http,
+        cache_discovery=False,
+    )
 
 def append_heating_log(
     credentials_path: str,
