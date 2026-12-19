@@ -1,8 +1,9 @@
+import argparse
 import asyncio
 from datetime import timedelta
 from aioWiserHeatAPI.exceptions import WiserHubConnectionError
 from heating.bot import CommsBot
-from heating.config import CONFIG_DIR, GOOGLE_CREDENTIALS_DEFAULT, get_setting, load_config
+from heating.config import CONFIG_DIR, GOOGLE_CREDENTIALS_DEFAULT, get_setting, load_config, set_test_mode
 from heating.date_and_time import now_local
 from heating.logging import HeatCallTracker, append_heating_log
 from heating.wiser import WiserController  # Assuming your Wiser code is in wiser.py
@@ -781,5 +782,14 @@ class AutomationController:
             print("👋 Controller stopped.")
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Church Heating Automation Controller")
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Run in test mode using .config/test_settings.json and TEST_WISER_IP / TEST_WISER_SECRET.",
+    )
+    args = parser.parse_args()
+    set_test_mode(args.test)
+
     controller = AutomationController()
     asyncio.run(controller.run())

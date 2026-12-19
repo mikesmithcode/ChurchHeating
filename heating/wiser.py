@@ -6,7 +6,7 @@ from aioWiserHeatAPI.helpers.temp import _WiserTemperatureFunctions as tf
 from aioWiserHeatAPI.const import TEMP_OFF
 import httpx
 
-from heating.config import get_setting, load_config
+from heating.config import get_setting, is_test_mode, load_config
 from heating.weather import get_current_weather
 
 load_config()
@@ -15,11 +15,16 @@ class WiserController:
     """Streamlined wrapper class for Drayton Wiser Hub focused on rooms, batteries, and schedules."""
     
     def __init__(self):
-        self.host = os.getenv("WISER_IP")
-        self.secret = os.getenv("WISER_SECRET")
-        
-        if not self.host or not self.secret:
-            raise ValueError("Missing WISER_IP or WISER_SECRET in environment variables or .env file.")
+        if is_test_mode():
+            self.host = os.getenv("TEST_WISER_IP")
+            self.secret = os.getenv("TEST_WISER_SECRET")
+            if not self.host or not self.secret:
+                raise ValueError("Missing TEST_WISER_IP or TEST_WISER_SECRET in environment variables or .env file.")
+        else:
+            self.host = os.getenv("WISER_IP")
+            self.secret = os.getenv("WISER_SECRET")
+            if not self.host or not self.secret:
+                raise ValueError("Missing WISER_IP or WISER_SECRET in environment variables or .env file.")
         
         self.wiser: WiserAPI = None
 
