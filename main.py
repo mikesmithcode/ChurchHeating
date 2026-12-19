@@ -21,7 +21,7 @@ class AutomationController:
     def __init__(self, config_path: str = ".config/bot.json"):
         self.bot = CommsBot(config_path=config_path)
         self.heating = WiserController()
-        self.thermometer = BoilerTemp()
+        self.thermometer: BoilerTemp | None = None
         self.is_running = False
         self._active_task = None
         self._boiler_check_task: asyncio.Task | None = None
@@ -105,8 +105,14 @@ class AutomationController:
             await self._clear_wiser_failure()
             return
 
+    def _read_boiler_temp(self) -> float:
+        """Lazily initialize BoilerTemp if needed and return the current pipe temperature."""
+        if self.thermometer is None:
+            self.thermometer = BoilerTemp()
+        return self.thermometer.read()
+
     async def initialize(self):
-        """Connects to the Wiser Hub and starts the Telegram bot listener."""
+        """Connects to the Wiser Hub, initializes the thermometer, and starts the Telegram bot."""
         print("Initializing Automation Controller...")
         
         # Connect to Wiser Hub first
@@ -118,6 +124,13 @@ class AutomationController:
                 raise
             connection_error = ex
             print(f"⚠️ Wiser connection failed during startup: {ex}")
+
+        thermometer_error = None
+        try:
+            self.thermometer = BoilerTemp()
+        except Exception as ex:
+            thermometer_error = ex
+            print(f"⚠️ Boiler thermometer initialization failed during startup: {ex}")
         
         # Start the Telegram Bot (performs handshake & polling)
         await self.bot.start()
@@ -127,6 +140,12 @@ class AutomationController:
                 "Wiser",
                 "⚠️ Could not connect to Wiser Hub. Retrying every five minutes.",
                 connection_error,
+            )
+        if thermometer_error is not None:
+            await self._report_failure(
+                "Thermometer",
+                "⚠️ Could not find the boiler thermometer on startup. Check 1-Wire and wiring.",
+                thermometer_error,
             )
         print("🤖 SLHeating monitor active...")
 
@@ -422,7 +441,7 @@ class AutomationController:
             await self._clear_wiser_failure()
 
             try:
-                boiler_temp = await asyncio.to_thread(self.thermometer.read)
+                boiler_temp = await asyncio.to_thread(self._read_boiler_temp)
             except Exception as ex:
                 await self._report_failure(
                     "Thermometer",
@@ -714,7 +733,7 @@ class AutomationController:
 
             if room_data is not None:
                 try:
-                    boiler_temp = await asyncio.to_thread(self.thermometer.read)
+                    boiler_temp = await asyncio.to_thread(self._read_boiler_temp)
                     self._clear_failure("Thermometer")
                 except asyncio.CancelledError:
                     break
