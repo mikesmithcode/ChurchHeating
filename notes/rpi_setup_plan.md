@@ -3,6 +3,7 @@
 ## Goal Description
 Set up a headless Raspberry Pi from scratch using an SD card to run the automated church heating control and telemetry stack (`heating`). Based on [pyproject.toml](file:///C:/Code/heating/pyproject.toml) and [README.md](file:///C:/Code/heating/README.md), the Pi needs:
 - Network access (for Wiser Heat API, Telegram bot, and Google Sheets API)
+- Tailscale for secure external SSH/remote access
 - Python >= 3.12 managed via `uv`
 - 1-Wire GPIO enabled for the DS18B20 boiler pipe thermometer (`boilertemp.py`)
 - A `systemd` service to keep `main.py` running reliably on boot
@@ -13,8 +14,6 @@ Set up a headless Raspberry Pi from scratch using an SD card to run the automate
 **Recommended:** **Raspberry Pi OS Lite (64-bit)** (Debian Bookworm-based, no desktop environment).
 - **Why Lite:** You don't need a GUI; Lite uses less RAM/CPU, boots faster, and has fewer background services.
 - **Why 64-bit:** Better performance and prebuilt Python wheels for packages like `pandas` and `numpy` (used in `pyproject.toml`).
-  > [!NOTE]
-  > If you are using a **Raspberry Pi Zero (original)** or **Pi 1**, choose **Raspberry Pi OS Lite (32-bit)** instead, as those boards are 32-bit only. For Pi 3, 4, 5, or Zero 2 W, use **64-bit**.
 
 ---
 
@@ -43,7 +42,13 @@ Set up a headless Raspberry Pi from scratch using an SD card to run the automate
    ```powershell
    ssh <username>@heating-pi.local
    ```
-3. Update the OS and install `git`:
+3. Install Tailscale for secure external access:
+   ```bash
+   curl -fsSL https://tailscale.com/install.sh | sh
+   sudo tailscale up
+   ```
+   Follow the login URL printed in the terminal to authorize the Pi on your Tailscale network. You can then SSH from anywhere using `ssh <username>@<tailscale-hostname-or-ip>`.
+4. Update the OS and install `git`:
    ```bash
    sudo apt update && sudo apt upgrade -y
    sudo apt install -y git
